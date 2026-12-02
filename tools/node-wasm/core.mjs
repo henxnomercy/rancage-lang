@@ -1070,6 +1070,16 @@ function validateIR(program) {
       failFormat(`Metadata fungsi '${name}' tidak valid`);
     }
     if (code.length > MAX_INSTRUCTIONS_PER_FN) failFormat(`Fungsi '${name}' memiliki terlalu banyak instruksi`);
+    if (own(fn, 'param_types')) {
+      const types = fn.param_types;
+      if (!Array.isArray(types) || types.length !== params.length
+          || types.some((type) => typeof type !== 'string' || !type)) {
+        failFormat(`Metadata tipe parameter fungsi '${name}' tidak valid`);
+      }
+    }
+    if (own(fn, 'return_type') && (typeof fn.return_type !== 'string' || !fn.return_type)) {
+      failFormat(`Metadata tipe kembalian fungsi '${name}' tidak valid`);
+    }
     totalInstructions += code.length;
     if (totalInstructions > MAX_TOTAL_INSTRUCTIONS) failFormat('Bytecode memiliki terlalu banyak instruksi');
     for (const instruction of code) validateInstruction(instruction, code.length, records, rawFunctions);
