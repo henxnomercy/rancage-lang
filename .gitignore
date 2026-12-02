@@ -58,6 +58,7 @@ Thumbs.db
 tools/_probe*.py
 tests/conformance/_*
 tests/conformance/fix_*.py
+tests/conformance/parity-summary.json
 tests/conformance/R[0-9]-*.md
 /tests/manifest.json
 tools/vscode-rancage/*.vsix
