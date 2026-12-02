@@ -222,13 +222,31 @@ def compile_ir_to_wasm(ir: dict[str, Any]) -> bytes:
     for name in fn_names:
         fn_ir = functions[name]
         params = fn_ir.get("params", [])
-        param_type_names = fn_ir.get("param_types") or ["int"] * len(params)
+        # The IR carries the static types of every parameter and the return
+        # type. Without them the backend cannot know the wasm ABI of the
+        # function, and guessing "int" would silently emit a function with the
+        # wrong signature. Refuse to emit instead.
+        raw_param_types = fn_ir.get("param_types")
+        if not isinstance(raw_param_types, list) or len(raw_param_types) != len(params):
+            raise RancageWasmError(
+                f"Metadata tipe parameter fungsi '{name}' tidak lengkap atau tidak valid"
+            )
+        param_type_names = raw_param_types
         p_types = []
         for pt in param_type_names:
+            if not isinstance(pt, str):
+                raise RancageWasmError(
+                    f"Metadata tipe parameter fungsi '{name}' tidak lengkap atau tidak valid"
+                )
             mapped = _map_type(pt, f"parameter fungsi '{name}'")
             assert mapped is not None
             p_types.append(mapped)
-        ret_type = _map_type(fn_ir.get("return_type", "void"), f"return fungsi '{name}'")
+        raw_return_type = fn_ir.get("return_type")
+        if not isinstance(raw_return_type, str):
+            raise RancageWasmError(
+                f"Metadata tipe balik fungsi '{name}' tidak lengkap atau tidak valid"
+            )
+        ret_type = _map_type(raw_return_type, f"return fungsi '{name}'")
         fn_sigs[name] = (p_types, ret_type)
 
     analyzed: dict[str, tuple[list[int], dict[str, int], dict[int, int], set[int]]] = {}

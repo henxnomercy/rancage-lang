@@ -2,7 +2,7 @@ import { readFile, writeFile, unlink } from 'node:fs/promises';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   runWasm,
   FILE_ERROR,
@@ -20,6 +20,46 @@ const COMPILE_CODE = [
   "ir = json.loads(pathlib.Path(sys.argv[2]).read_text(encoding='utf-8'))",
   'pathlib.Path(sys.argv[3]).write_bytes(compile_ir_to_wasm(ir))',
 ].join('\n');
+
+export function pythonCandidates(platform = process.platform, env = process.env) {
+  const configured = env.RANCAGE_PYTHON;
+  if (configured && String(configured).trim()) {
+    const parts = String(configured).trim().split(/\s+/).filter(Boolean);
+    return [{ command: parts[0], args: parts.slice(1), label: String(configured).trim() }];
+  }
+  if (platform === 'win32') {
+    return [
+      { command: 'py', args: ['-3'], label: 'py -3' },
+      { command: 'python3', args: [], label: 'python3' },
+      { command: 'python', args: [], label: 'python' },
+    ];
+  }
+  return [
+    { command: 'python3', args: [], label: 'python3' },
+    { command: 'python', args: [], label: 'python' },
+  ];
+}
+
+export function probePython(candidate, spawn = spawnSync) {
+  const proc = spawn(candidate.command, [...candidate.args, '-c', 'import sys'], {
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  if (proc.error) return { ok: false, reason: proc.error.message };
+  if (proc.status === 0) return { ok: true, reason: null };
+  const detail = (proc.stderr || proc.stdout || `exit ${proc.status}`).trim();
+  return { ok: false, reason: detail };
+}
+
+export function resolvePython(candidates = pythonCandidates(), probe = probePython) {
+  const tried = [];
+  for (const candidate of candidates) {
+    const result = probe(candidate);
+    tried.push({ ...candidate, ...result });
+    if (result.ok) return { ok: true, candidate, tried };
+  }
+  return { ok: false, candidate: null, tried };
+}
 
 function lenientJsonParse(text) {
   // Python's json.loads accepts Infinity/-Infinity/NaN; JSON.parse does not.
@@ -102,10 +142,19 @@ async function main(argv = process.argv.slice(2)) {
   );
 
   try {
-    const python = process.env.RANCAGE_PYTHON || 'python';
+    const resolved = resolvePython();
+    if (!resolved.ok) {
+      const tried = resolved.tried
+        .map((t) => `${t.label}: ${t.reason}`)
+        .join('; ');
+      fail(result, 'load', FILE_ERROR, `no usable Python interpreter found (tried ${tried})`);
+      await writeResult(args.resultFile, result);
+      return 0;
+    }
+    const python = resolved.candidate;
     const proc = spawnSync(
-      python,
-      ['-c', COMPILE_CODE, SRC_DIR, path.resolve(args.fixture), wasmPath],
+      python.command,
+      [...python.args, '-c', COMPILE_CODE, SRC_DIR, path.resolve(args.fixture), wasmPath],
       { encoding: 'utf8' },
     );
     if (proc.error) {
@@ -152,12 +201,16 @@ async function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-main().then(
-  (code) => {
-    process.exitCode = code;
-  },
-  (error) => {
-    console.error(error instanceof Error ? error.message : String(error));
-    process.exitCode = 1;
-  },
-);
+const invokedDirectly =
+  process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href;
+if (invokedDirectly) {
+  main().then(
+    (code) => {
+      process.exitCode = code;
+    },
+    (error) => {
+      console.error(error instanceof Error ? error.message : String(error));
+      process.exitCode = 1;
+    },
+  );
+}

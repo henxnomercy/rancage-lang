@@ -1,0 +1,18 @@
+module stmt_return_void;
+
+fn noop() -> void {
+    return;
+}
+
+fn maybe(flag: bool) -> void {
+    if (flag) {
+        return;
+    }
+    print("lanjut");
+}
+
+fn main() -> void {
+    noop();
+    maybe(false);
+    return;
+}

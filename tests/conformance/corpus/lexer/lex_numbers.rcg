@@ -1,0 +1,13 @@
+module lex_numbers;
+
+fn main() -> int {
+    let zero: int = 0;
+    let positive: int = 42;
+    let negative: int = -7;
+    let fraction: float = 0.5;
+    let negative_fraction: float = -0.25;
+    let whole_float: float = 100.0;
+    print(zero + positive + negative);
+    print(fraction + negative_fraction + whole_float);
+    return 0;
+}

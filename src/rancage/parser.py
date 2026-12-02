@@ -15,6 +15,19 @@ class Parser:
     def current(self) -> Token:
         return self.tokens[self.i]
 
+    def _span(self, start, column: int | None = None, end: Token | None = None) -> Span:
+        """Build a span from a start token/Span and the last consumed token."""
+        if column is None:
+            if isinstance(start, Span):
+                line, column = start.line, start.column
+            else:
+                line, column = start.line, start.column
+        else:
+            line = start
+        if end is None:
+            end = self.tokens[self.i - 1] if self.i > 0 else self.tokens[0]
+        return Span(line, column, end.end_line, end.end_column)
+
     def _canon(self, tok: Token) -> str:
         if tok.kind in CANONICAL_KEYWORDS:
             return CANONICAL_KEYWORDS[tok.kind]
@@ -88,9 +101,9 @@ class Parser:
             self.expect(":")
             f_type = self.type_expr()
             self.expect(";")
-            fields.append(FieldDecl(f_name.value, f_type, Span(f_name.line, f_name.column)))
+            fields.append(FieldDecl(f_name.value, f_type, self._span(f_name.line, f_name.column)))
         self.expect("}")
-        return RecordDecl(name.value, fields, Span(start.line, start.column))
+        return RecordDecl(name.value, fields, self._span(start.line, start.column))
 
     def parse(self) -> Program:
         module = "main"
@@ -113,7 +126,7 @@ class Parser:
                     raise RancageSyntaxError("import membutuhkan path string literal", path_tok.line, path_tok.column)
                 self.advance()
                 self.expect(";")
-                imports.append(ImportDecl(path_tok.value, Span(tok.line, tok.column)))
+                imports.append(ImportDecl(path_tok.value, self._span(tok.line, tok.column)))
             else:
                 tok = self.current()
                 raise RancageSyntaxError("Program tingkat atas hanya boleh berisi deklarasi record, fn, atau import", tok.line, tok.column)
@@ -123,7 +136,8 @@ class Parser:
         if not functions and not imports and not records:
             tok = self.current()
             raise RancageSyntaxError("Program harus memiliki minimal satu deklarasi (fn, record, atau import)", tok.line, tok.column)
-        return Program(functions, module, records, imports)
+        program_span = self._span(self.tokens[0], end=self.tokens[-1])
+        return Program(functions, module, records, imports, program_span)
 
     def function(self) -> Function:
         start = self.expect("fn", "Program tingkat atas hanya boleh berisi deklarasi fn")
@@ -135,14 +149,14 @@ class Parser:
                 p = self.identifier("Diharapkan nama parameter")
                 self.expect(":")
                 t = self.type_expr()
-                params.append(Param(p.value, t, Span(p.line, p.column)))
+                params.append(Param(p.value, t, self._span(p.line, p.column)))
                 if not self.match(","): break
                 if self.check(")"): break
         self.expect(")")
         self.expect("->", "Diharapkan '->' sebelum tipe return")
         ret = self.type_expr()
         body = self.block()
-        return Function(name.value, params, ret, body, Span(start.line, start.column))
+        return Function(name.value, params, ret, body, self._span(start.line, start.column))
 
     def block(self) -> list[Stmt]:
         self.expect("{")
@@ -162,43 +176,44 @@ class Parser:
             type_name = self.type_expr()
         self.expect("=", "Deklarasi variabel harus memiliki nilai awal")
         value = self.expression()
-        return Let(name.value, type_name, value, is_const, Span(start_tok.line, start_tok.column))
+        return Let(name.value, type_name, value, is_const, self._span(start_tok.line, start_tok.column))
 
     def _assign_or_expr(self) -> Stmt:
         target = self.expression()
         if self.match("="):
             value = self.expression()
             if isinstance(target, Name):
-                return Assign(target.value, value, Span(target.span.line, target.span.column))
+                return Assign(target.value, value, self._span(target.span.line, target.span.column))
             if isinstance(target, FieldAccess):
-                return FieldAssign(target.target, target.field, value, Span(target.span.line, target.span.column))
+                return FieldAssign(target.target, target.field, value, self._span(target.span.line, target.span.column))
             if isinstance(target, IndexExpr):
-                return IndexAssign(target.target, target.index, value, Span(target.span.line, target.span.column))
+                return IndexAssign(target.target, target.index, value, self._span(target.span.line, target.span.column))
             raise RancageSyntaxError("Target penugasan tidak valid", target.span.line, target.span.column)
-        return ExprStmt(target, Span(target.span.line, target.span.column))
+        return ExprStmt(target, self._span(target.span.line, target.span.column))
 
     def statement(self) -> Stmt:
         tok = self.current()
         if self.match("let") or self.match("const"):
             stmt = self._let_or_const(self.tokens[self.i - 1])
             self.expect(";")
+            stmt.span = self._span(tok.line, tok.column)
             return stmt
         if self.match("return"):
             value = None if self.check(";") else self.expression()
             self.expect(";")
-            return Return(value, Span(tok.line, tok.column))
+            return Return(value, self._span(tok.line, tok.column))
         if self.match("if"):
             self.expect("(")
             condition = self.expression()
             self.expect(")")
             then_body = self.block()
             else_body = self.block() if self.match("else") else None
-            return If(condition, then_body, else_body, Span(tok.line, tok.column))
+            return If(condition, then_body, else_body, self._span(tok.line, tok.column))
         if self.match("while"):
             self.expect("(")
             condition = self.expression()
             self.expect(")")
-            return While(condition, self.block(), Span(tok.line, tok.column))
+            return While(condition, self.block(), self._span(tok.line, tok.column))
         if self.match("try"):
             try_body = self.block()
             self.expect("catch", "Diharapkan 'catch' setelah blok 'try'")
@@ -209,26 +224,28 @@ class Parser:
                 err_type = self.type_expr()
             self.expect(")")
             catch_body = self.block()
-            return TryCatch(try_body, err_tok.value, err_type, catch_body, Span(tok.line, tok.column))
+            return TryCatch(try_body, err_tok.value, err_type, catch_body, self._span(tok.line, tok.column))
         if self.match("throw"):
             val = self.expression()
             self.expect(";")
-            return Throw(val, Span(tok.line, tok.column))
+            return Throw(val, self._span(tok.line, tok.column))
         if self.match("break"):
             self.expect(";")
-            return Break(Span(tok.line, tok.column))
+            return Break(self._span(tok.line, tok.column))
         if self.match("continue"):
             self.expect(";")
-            return Continue(Span(tok.line, tok.column))
+            return Continue(self._span(tok.line, tok.column))
         if self.match("for"):
             self.expect("(")
             init: Stmt | None = None
             if not self.match(";"):
+                init_tok = self.current()
                 if self.match("let") or self.match("const"):
                     init = self._let_or_const(self.tokens[self.i - 1])
                 else:
                     init = self._assign_or_expr()
                 self.expect(";")
+                init.span = self._span(init_tok.line, init_tok.column)
             condition: Expr | None = None
             if not self.match(";"):
                 condition = self.expression()
@@ -237,28 +254,29 @@ class Parser:
             if not self.check(")"):
                 step = self._assign_or_expr()
             self.expect(")")
-            return For(init, condition, step, self.block(), Span(tok.line, tok.column))
+            return For(init, condition, step, self.block(), self._span(tok.line, tok.column))
         stmt = self._assign_or_expr()
         self.expect(";")
+        stmt.span = self._span(tok.line, tok.column)
         return stmt
 
     def expression(self, min_prec: int = 1) -> Expr:
         tok = self.advance()
         if tok.value in ("!", "-"):
-            left: Expr = Unary(tok.value, self.expression(7), Span(tok.line, tok.column))
+            left: Expr = Unary(tok.value, self.expression(7), self._span(tok.line, tok.column))
         elif tok.value == "(":
             left = self.expression()
             self.expect(")")
         elif tok.kind == "INT":
-            left = Literal(int(tok.value), "int", Span(tok.line, tok.column))
+            left = Literal(int(tok.value), "int", self._span(tok.line, tok.column))
         elif tok.kind == "FLOAT":
-            left = Literal(float(tok.value), "float", Span(tok.line, tok.column))
+            left = Literal(float(tok.value), "float", self._span(tok.line, tok.column))
         elif tok.kind == "STRING":
-            left = Literal(tok.value, "string", Span(tok.line, tok.column))
+            left = Literal(tok.value, "string", self._span(tok.line, tok.column))
         elif tok.kind in ("TRUE", "FALSE") or (tok.kind == "IDENT" and tok.value in ("true", "false")):
-            left = Literal(self._canon(tok) == "true", "bool", Span(tok.line, tok.column))
+            left = Literal(self._canon(tok) == "true", "bool", self._span(tok.line, tok.column))
         elif tok.kind == "NULL" or (tok.kind == "IDENT" and tok.value == "null"):
-            left = NullLiteral(Span(tok.line, tok.column))
+            left = NullLiteral(self._span(tok.line, tok.column))
         elif tok.kind in CANONICAL_KEYWORDS:
             raise RancageSyntaxError(f"Keyword '{tok.value}' tidak bisa digunakan dalam ekspresi", tok.line, tok.column)
         elif tok.value == "[":
@@ -269,7 +287,7 @@ class Parser:
                     if not self.match(","): break
                     if self.check("]"): break
             self.expect("]")
-            left = ListLiteral(elements, Span(tok.line, tok.column))
+            left = ListLiteral(elements, self._span(tok.line, tok.column))
         elif tok.value == "{":
             entries = []
             if not self.check("}"):
@@ -281,7 +299,7 @@ class Parser:
                     if not self.match(","): break
                     if self.check("}"): break
             self.expect("}")
-            left = MapLiteral(entries, Span(tok.line, tok.column))
+            left = MapLiteral(entries, self._span(tok.line, tok.column))
         elif tok.kind == "IDENT":
             if tok.value in KEYWORDS:
                 raise RancageSyntaxError(f"Keyword '{tok.value}' tidak bisa digunakan dalam ekspresi", tok.line, tok.column)
@@ -294,7 +312,7 @@ class Parser:
                         if self.check(")"): break
                 self.expect(")")
                 call_name = "print" if (self.lang == "su" and tok.value == "citak") else tok.value
-                left = Call(call_name, args, Span(tok.line, tok.column))
+                left = Call(call_name, args, self._span(tok.line, tok.column))
             elif self.match("{"):
                 fields = []
                 if not self.check("}"):
@@ -302,24 +320,24 @@ class Parser:
                         fname = self.identifier("Diharapkan nama field")
                         self.expect(":")
                         fval = self.expression()
-                        fields.append(FieldInit(fname.value, fval, Span(fname.line, fname.column)))
+                        fields.append(FieldInit(fname.value, fval, self._span(fname.line, fname.column)))
                         if not self.match(","): break
                         if self.check("}"): break
                 self.expect("}")
-                left = RecordInit(tok.value, fields, Span(tok.line, tok.column))
+                left = RecordInit(tok.value, fields, self._span(tok.line, tok.column))
             else:
-                left = Name(tok.value, Span(tok.line, tok.column))
+                left = Name(tok.value, self._span(tok.line, tok.column))
         else:
             raise RancageSyntaxError(f"Diharapkan ekspresi, ditemukan {tok.value!r}", tok.line, tok.column)
         while True:
             if self.match("."):
                 field_tok = self.identifier("Diharapkan nama field")
-                left = FieldAccess(left, field_tok.value, Span(field_tok.line, field_tok.column))
+                left = FieldAccess(left, field_tok.value, self._span(field_tok.line, field_tok.column))
             elif self.check("["):
                 bracket_tok = self.advance()
                 idx = self.expression()
                 self.expect("]")
-                left = IndexExpr(left, idx, Span(bracket_tok.line, bracket_tok.column))
+                left = IndexExpr(left, idx, self._span(bracket_tok.line, bracket_tok.column))
             else:
                 break
         while True:
@@ -328,7 +346,7 @@ class Parser:
             if prec < min_prec: break
             op_tok = self.advance()
             right = self.expression(prec + 1)
-            left = Binary(left, op_tok.value, right, Span(op_tok.line, op_tok.column))
+            left = Binary(left, op_tok.value, right, self._span(op_tok.line, op_tok.column))
         return left
 
 

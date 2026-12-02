@@ -1,0 +1,16 @@
+module parser_assign_targets;
+
+record Box {
+    value: int;
+}
+
+fn main() -> int {
+    let box: Box = Box { value: 1 };
+    box.value = 2;
+    let xs: list[int] = [1, 2];
+    xs[0] = 9;
+    let m: map[string, int] = {"k": 1};
+    m["k"] = 2;
+    print(box.value + xs[0] + m["k"]);
+    return 0;
+}

@@ -1,0 +1,7 @@
+module lex_eof_no_newline;
+
+fn main() -> int {
+    let x: int = 1;
+    print(x);
+    return 0;
+}

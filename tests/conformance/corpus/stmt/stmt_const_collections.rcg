@@ -1,0 +1,14 @@
+module stmt_const_collections;
+
+record Point {
+    x: int;
+    y: int;
+}
+
+fn main() -> int {
+    const origin: Point = Point { x: 0, y: 0 };
+    const xs: list[int] = [1, 2, 3];
+    const m: map[string, int] = {"a": 1};
+    print(origin.x + xs[1] + m["a"]);
+    return 0;
+}

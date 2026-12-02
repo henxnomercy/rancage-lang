@@ -148,4 +148,5 @@ def resolve_imports(
         module=root_program.module,
         records=merged_recs,
         imports=[],  # imports already resolved; clear so downstream sees no ImportDecl
+        span=root_program.span,
     )

@@ -1,0 +1,20 @@
+module parser_types_nested;
+
+record Wrapper {
+    values: list[list[int]];
+    lookup: map[string, list[int]];
+    maybe: int?;
+}
+
+fn main() -> int {
+    let nested: list[list[int]] = [[1, 2], [3]];
+    let lookup: map[string, list[int]] = {"a": [4, 5]};
+    let maybe: int? = null;
+    let filled: int? = 6;
+    let wrapper: Wrapper = Wrapper { values: nested, lookup: lookup, maybe: maybe };
+    print(wrapper.values[0][1]);
+    print(wrapper.lookup["a"][1]);
+    print(maybe == null);
+    print(filled == 6);
+    return 0;
+}

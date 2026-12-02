@@ -1,0 +1,1 @@
+{"entry":"main","format":"RANCAGE-IR","functions":{"main":{"code":[["PUSH",1],["STORE","x"],["LOAD","x"],["CALL","print",1],["POP"],["PUSH",0],["RETURN"],["PUSH",null],["RETURN"]],"param_types":[],"params":[],"return_type":"int"}},"module":"lex_block_comments","records":{},"version":"0.2"}

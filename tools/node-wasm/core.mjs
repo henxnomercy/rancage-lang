@@ -811,7 +811,12 @@ function categorizeError(error) {
 
 function safeLimit(value, fallback, ceiling) {
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) {
-    return ceiling === undefined ? value : Math.min(value, ceiling);
+    if (ceiling !== undefined && value > ceiling) {
+      throw new RancageLimitError(
+        `Batas kedalaman pemanggilan fungsi terlampaui (maksimum ${ceiling})`,
+      );
+    }
+    return value;
   }
   return fallback;
 }
@@ -1133,12 +1138,13 @@ export function runIR(program, options = {}) {
     bytes: 0,
     steps: 0,
     allocatedUnits: 0,
-    limits: makeLimits(options),
+    limits: null,
     meta: null,
   };
   const emit = makeEmit(state);
 
   try {
+    state.limits = makeLimits(options);
     state.meta = validateIR(program);
     const returned = callFunction(state.meta.entry, [], 0, state, emit);
     if (returned === null || returned === undefined) {
@@ -1183,10 +1189,11 @@ export function runWasmBytes(binary, options = {}) {
     exitCode: 0,
     steps: 0,
     allocatedUnits: 0,
-    limits: makeLimits(options),
+    limits: null,
   };
 
   try {
+    state.limits = makeLimits(options);
     if (!(binary instanceof Uint8Array)) {
       result.errorCategory = IR_FORMAT_ERROR;
       result.errorMessage = 'runWasmBytes expects a Uint8Array';

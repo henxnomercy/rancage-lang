@@ -11,7 +11,17 @@ from typing import Any
 from . import __version__
 from .capsule import CapsuleError, is_binary_capsule, pack_capsule, run_capsule
 from .compiler import compile_program
+from .dump import dump_ast, dump_ir
 from .lexer import RancageSyntaxError, SUPPORTED_LANGS
+from .limits import (
+    DEFAULT_MAX_ALLOCATED_UNITS,
+    DEFAULT_MAX_DEPTH,
+    DEFAULT_MAX_STEPS,
+    LimitError,
+    Limits,
+    parse_limit_text,
+    resolve_limits,
+)
 from .manifest import (
     ManifestConfig,
     ManifestError,
@@ -25,15 +35,18 @@ from .targets import TARGETS
 from .typesys import RancageTypeError, check_types
 from .rcb import RCBError, write_rcb
 from .vm import (
-    MAX_ALLOCATED_UNITS,
-    MAX_DEPTH,
-    MAX_STEPS,
     RancageRuntimeError,
     VirtualMachine,
 )
 from .wasm_backend import RancageWasmError, compile_ir_to_wasm
 
 WASM_RUNNER = Path(__file__).resolve().parents[2] / "tools" / "node-wasm" / "runner.mjs"
+
+# The subcommands the CLI accepts. Used to tell "unknown command" apart from
+# "no command", so the usage block can be printed instead of an argparse error.
+_COMMANDS = frozenset(
+    ("run", "check", "build", "pack", "init", "repl", "targets", "dump-ast", "dump-ir")
+)
 
 
 def _normalize_preset(preset: str) -> str:
@@ -46,11 +59,31 @@ class ResolvedTarget:
     project_root: Path
     entry: Path
     lang: str
-    max_steps: int
-    max_depth: int
-    max_allocated_units: int
+    limits: Limits
     out_dir: Path
     build_target: str
+    has_manifest: bool = True
+    has_manifest_limits: bool = False  # NEW: whether manifest has explicit [limits]
+
+
+def _manifest_limits(manifest: ManifestConfig, base: Limits) -> Limits:
+    """Overlay the optional manifest ``[limits]`` table on ``base``.
+
+    ``base`` carries the limits that already applied to this target, so the
+    existing ``[sandbox]`` behaviour is preserved. A key present in
+    ``[limits]`` wins over ``[sandbox]``; a key absent from both keeps the
+    base value.
+    """
+    values = {
+        "max_steps": base.max_steps,
+        "max_depth": base.max_depth,
+        "max_allocated_units": base.max_allocated_units,
+    }
+    for name in ("max_steps", "max_depth", "max_allocated_units"):
+        override = getattr(manifest.limits, name)
+        if override is not None:
+            values[name] = override
+    return Limits(**values)
 
 
 def resolve_target(target: Path, lang: str | None) -> ResolvedTarget:
@@ -70,16 +103,28 @@ def resolve_target(target: Path, lang: str | None) -> ResolvedTarget:
         if lang is not None:
             resolved_lang = _normalize_preset(lang)
         out_dir = project_root / manifest.build.out_dir
+        sandbox = manifest.sandbox
+        base = Limits(
+            max_steps=sandbox.max_steps,
+            max_depth=sandbox.max_depth,
+            max_allocated_units=sandbox.max_allocated_units,
+        )
+        # Check if manifest has explicit [limits]
+        has_manifest_limits = (
+            manifest.limits.max_steps is not None or
+            manifest.limits.max_depth is not None or
+            manifest.limits.max_allocated_units is not None
+        )
         return ResolvedTarget(
             manifest_path=manifest_path,
             project_root=project_root,
             entry=entry,
             lang=resolved_lang,
-            max_steps=manifest.sandbox.max_steps,
-            max_depth=manifest.sandbox.max_depth,
-            max_allocated_units=manifest.sandbox.max_allocated_units,
+            limits=_manifest_limits(manifest, base),
             out_dir=out_dir,
             build_target=manifest.build.target,
+            has_manifest=True,
+            has_manifest_limits=has_manifest_limits,
         )
 
     # Direct file (.rcg / .rcb / .cage / text .cage)
@@ -89,16 +134,28 @@ def resolve_target(target: Path, lang: str | None) -> ResolvedTarget:
         resolved_lang = _normalize_preset(manifest.project.preset)
         if lang is not None:
             resolved_lang = _normalize_preset(lang)
+        sandbox = manifest.sandbox
+        base = Limits(
+            max_steps=sandbox.max_steps,
+            max_depth=sandbox.max_depth,
+            max_allocated_units=sandbox.max_allocated_units,
+        )
+        # Check if manifest has explicit [limits]
+        has_manifest_limits = (
+            manifest.limits.max_steps is not None or
+            manifest.limits.max_depth is not None or
+            manifest.limits.max_allocated_units is not None
+        )
         return ResolvedTarget(
             manifest_path=manifest_path,
             project_root=manifest_path.parent,
             entry=target,
             lang=resolved_lang,
-            max_steps=manifest.sandbox.max_steps,
-            max_depth=manifest.sandbox.max_depth,
-            max_allocated_units=manifest.sandbox.max_allocated_units,
+            limits=_manifest_limits(manifest, base),
             out_dir=manifest_path.parent / manifest.build.out_dir,
             build_target=manifest.build.target,
+            has_manifest=True,
+            has_manifest_limits=has_manifest_limits,
         )
 
     # No manifest: standalone file
@@ -108,15 +165,20 @@ def resolve_target(target: Path, lang: str | None) -> ResolvedTarget:
         project_root=target.parent,
         entry=target,
         lang=resolved_lang,
-        max_steps=MAX_STEPS,
-        max_depth=MAX_DEPTH,
-        max_allocated_units=MAX_ALLOCATED_UNITS,
+        limits=Limits(
+            max_steps=DEFAULT_MAX_STEPS,
+            max_depth=DEFAULT_MAX_DEPTH,
+            max_allocated_units=DEFAULT_MAX_ALLOCATED_UNITS,
+        ),
         out_dir=target.parent,
         build_target="rcb",
+        has_manifest=False,
+        has_manifest_limits=False,
     )
 
 
-def compile_source(path: Path, lang: str = "en") -> dict:
+def load_program(path: Path, lang: str = "en"):
+    """Read, parse, resolve and type-check a source file."""
     try:
         source = path.read_text(encoding="utf-8")
     except OSError as exc:
@@ -124,10 +186,14 @@ def compile_source(path: Path, lang: str = "en") -> dict:
     program = parse_source(source, lang=lang)
     program = resolve_imports(program, path.resolve(), lang=lang)
     check_types(program)
-    return compile_program(program)
+    return program
 
 
-def _run_wasm(wasm_path: Path, max_steps: int) -> int:
+def compile_source(path: Path, lang: str = "en") -> dict[str, Any]:
+    return compile_program(load_program(path, lang=lang))
+
+
+def _run_wasm(wasm_path: Path) -> int:
     """Run a .wasm module via the Node runner. Returns the VM exit code."""
     try:
         proc = subprocess.run(
@@ -164,12 +230,48 @@ def _run_wasm(wasm_path: Path, max_steps: int) -> int:
     return int(result.get("exitCode", 0))
 
 
+def usage_text() -> str:
+    """Return the top-level usage block.
+
+    The version line is taken from the package so it never drifts from
+    ``rancage.__version__``.
+    """
+    return (
+        f"RANCAGE {__version__}\n"
+        "\n"
+        "Pakai: cage <perintah> [opsi] [berkas]\n"
+        "\n"
+        "Perintah:\n"
+        "  run      jalankan berkas .rcg\n"
+        "  check    periksa sintaks dan tipe, tanpa menjalankan\n"
+        "  build    kompilasi ke bytecode .rcb\n"
+        "  pack     bungkus proyek menjadi kapsul RCG\n"
+        "  init     buat proyek RANCAGE baru\n"
+        "  repl     terminal interaktif\n"
+        "  targets  daftar target backend\n"
+        "  dump-ast cetak AST kanonik sebagai JSON\n"
+        "  dump-ir  cetak IR kanonik sebagai JSON\n"
+        "\n"
+        "Opsi:\n"
+        "  -h, --help   tampilkan bantuan\n"
+        "  --version    tampilkan versi\n"
+        "\n"
+        "Contoh:\n"
+        "  cage run contoh.rcg\n"
+        "  cage repl\n"
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="cage", description="RANCAGE Universal Language — Python reference compiler"
+        prog="cage",
+        description="RANCAGE Universal Language — Python reference compiler",
+        add_help=False,
     )
+    parser.add_argument("-h", "--help", action="store_true", dest="show_help",
+                        help="tampilkan bantuan")
     parser.add_argument("--version", action="version", version=f"RANCAGE {__version__}")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command")
 
     check = sub.add_parser("check", help="Periksa sintaks dan tipe source RANCAGE")
     check.add_argument("target", type=Path, nargs="?", default=Path("."))
@@ -180,6 +282,20 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Alias untuk --lang (terima 'sunda' untuk 'su')",
     )
+
+    for name, help_text in (
+        ("dump-ast", "Cetak AST kanonik sebagai JSON"),
+        ("dump-ir", "Cetak IR kanonik sebagai JSON"),
+    ):
+        dump = sub.add_parser(name, help=help_text)
+        dump.add_argument("target", type=Path, nargs="?", default=Path("."))
+        dump.add_argument("--lang", choices=SUPPORTED_LANGS, default=None, help="Preset bahasa keyword")
+        dump.add_argument(
+            "--preset",
+            choices=("en", "sunda"),
+            default=None,
+            help="Alias untuk --lang (terima 'sunda' untuk 'su')",
+        )
 
     build = sub.add_parser(
         "build", help="Kompilasi source menjadi RANCAGE-IR bytecode (.rcb) atau WebAssembly (.wasm)"
@@ -203,7 +319,24 @@ def build_parser() -> argparse.ArgumentParser:
 
     run = sub.add_parser("run", help="Jalankan source .cage/.rcg, bytecode .rcb, atau kapsul .cage")
     run.add_argument("target", type=Path, nargs="?", default=Path("."))
-    run.add_argument("--max-steps", type=int, default=1_000_000)
+    run.add_argument(
+        "--max-steps",
+        default=None,
+        metavar="N",
+        help="Batas instruksi eksekusi (bilangan bulat positif)",
+    )
+    run.add_argument(
+        "--max-depth",
+        default=None,
+        metavar="N",
+        help="Batas kedalaman pemanggilan fungsi (bilangan bulat positif)",
+    )
+    run.add_argument(
+        "--max-allocated-units",
+        default=None,
+        metavar="N",
+        help="Batas unit alokasi memori program (bilangan bulat positif)",
+    )
     run.add_argument("--lang", choices=SUPPORTED_LANGS, default=None, help="Preset bahasa keyword")
     run.add_argument(
         "--preset",
@@ -219,7 +352,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Target runtime (default: vm)",
     )
 
-    pack = sub.add_parser("pack", help="Kemas project rancage.toml ke kapsul .cage (RCGCAGE1)")
+    pack = sub.add_parser("pack", help="Kemas project rancage.toml ke kapsul .cage (RCGCAGE2)")
     pack.add_argument("target", type=Path, nargs="?", help="Direktori project atau berkas rancage.toml")
     pack.add_argument("-o", "--output", type=Path, help="Kapsul output .cage")
 
@@ -230,7 +363,12 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--force", action="store_true", help="Timpa berkas yang sudah ada")
 
     repl = sub.add_parser("repl", help="Mulai RANCAGE Terminal (interactive full-program runner)")
-    repl.add_argument("--max-steps", type=int, default=1_000_000)
+    repl.add_argument(
+        "--max-steps",
+        default=None,
+        metavar="N",
+        help="Batas instruksi per pengiriman (bilangan bulat positif)",
+    )
     repl.add_argument("--lang", choices=SUPPORTED_LANGS, default="en", help="Preset bahasa keyword (default: en)")
     repl.add_argument(
         "--preset",
@@ -269,6 +407,28 @@ def _handle_check(args) -> int:
     return 0
 
 
+def _handle_dump(args, want_ir: bool) -> int:
+    lang = _resolve_lang(args)
+    try:
+        resolved = resolve_target(args.target, lang)
+    except SystemExit:
+        return 1
+    try:
+        program = load_program(resolved.entry, lang=resolved.lang)
+        text = dump_ir(compile_program(program)) if want_ir else dump_ast(program)
+    except (RancageSyntaxError, RancageTypeError, RancageImportError, OSError, ValueError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
+    data = text.encode("utf-8")
+    buffer = getattr(sys.stdout, "buffer", None)
+    if buffer is not None:
+        buffer.write(data)
+        buffer.flush()
+    else:
+        sys.stdout.write(text)
+    return 0
+
+
 def _handle_build(args) -> int:
     lang = _resolve_lang(args)
     try:
@@ -298,6 +458,7 @@ def _handle_build(args) -> int:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
         emitted.append(output)
+
     if build_target in ("wasm", "all"):
         try:
             wasm_bytes = compile_ir_to_wasm(ir)
@@ -313,9 +474,39 @@ def _handle_build(args) -> int:
     return 0
 
 
+def _parse_limit_flags(args) -> dict[str, int] | None:
+    """Validate the ``--max-*`` flags on a run command.
+
+    Returns the override mapping, or ``None`` when a flag is malformed. The
+    caller turns that into a usage error with a nonzero exit.
+    """
+    overrides: dict[str, int] = {}
+    for flag, name in (
+        ("--max-steps", "max_steps"),
+        ("--max-depth", "max_depth"),
+        ("--max-allocated-units", "max_allocated_units"),
+    ):
+        raw = getattr(args, name, None)
+        if raw is None:
+            continue
+        try:
+            overrides[name] = parse_limit_text(raw, flag, name)
+        except LimitError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return None
+    return overrides
+
+
 def _handle_run(args) -> int:
-    if args.max_steps < 1:
-        print("Error: --max-steps harus lebih besar dari nol", file=sys.stderr)
+    overrides = _parse_limit_flags(args)
+    if overrides is None:
+        return 2
+    if getattr(args, "run_target", "vm") == "wasm" and overrides:
+        print(
+            "Error: --target wasm tidak mendukung opsi batas "
+            "(--max-steps/--max-depth/--max-allocated-units); jalankan di VM",
+            file=sys.stderr,
+        )
         return 2
 
     lang = _resolve_lang(args)
@@ -324,11 +515,38 @@ def _handle_run(args) -> int:
     except SystemExit:
         return 1
 
+    try:
+        limits = resolve_limits(resolved.limits, overrides)
+    except LimitError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 2
+
+    # Check for manifest [limits] when --target wasm is used
+    if getattr(args, "run_target", "vm") == "wasm":
+        if resolved.has_manifest_limits:
+            print(
+                "Error: --target wasm tidak mendukung batas manifest [limits]; pakai target VM atau hapus [limits]",
+                file=sys.stderr,
+            )
+            return 2
+        else:
+            # Only sandbox [sandbox] limits exist - warn that sandbox limits
+            # are not enforced by the wasm backend; use target VM for limit enforcement.
+            print(
+                "Peringatan: batas [sandbox] TIDAK ditegakkan oleh wasm backend; "
+                "gunakan target VM untuk penegakan batas",
+                file=sys.stderr,
+            )
+
     program_path = resolved.entry
 
     if is_binary_capsule(program_path):
         try:
-            return run_capsule(program_path)
+            # A capsule carries the policy it was packed with. A manifest for
+            # the same project, when there is one, supplies the base limits;
+            # the CLI flags still win over both.
+            base = resolved.limits if resolved.has_manifest else None
+            return run_capsule(program_path, limits=base, overrides=overrides)
         except CapsuleError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
@@ -348,22 +566,12 @@ def _handle_run(args) -> int:
                 return 1
             wasm_path = program_path.with_suffix(".wasm")
             wasm_path.write_bytes(wasm_bytes)
-            return _run_wasm(wasm_path, resolved.max_steps)
-        vm = VirtualMachine(
-            ir,
-            max_steps=resolved.max_steps,
-            max_depth=resolved.max_depth,
-            max_allocated_units=resolved.max_allocated_units,
-        )
+            return _run_wasm(wasm_path)
+        vm = VirtualMachine(ir, **limits.as_kwargs())
         return vm.run()
     if suffix == ".rcb":
         try:
-            vm = VirtualMachine.from_file(
-                program_path,
-                max_steps=resolved.max_steps,
-                max_depth=resolved.max_depth,
-                max_allocated_units=resolved.max_allocated_units,
-            )
+            vm = VirtualMachine.from_file(program_path, **limits.as_kwargs())
         except (OSError, ValueError, RancageRuntimeError) as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 1
@@ -419,11 +627,17 @@ def _handle_init(args) -> int:
 def _handle_repl(args) -> int:
     from .repl import run_repl
 
-    if args.max_steps < 1:
-        print("Error: --max-steps harus lebih besar dari nol", file=sys.stderr)
-        return 2
+    raw = getattr(args, "max_steps", None)
+    if raw is None:
+        max_steps = DEFAULT_MAX_STEPS
+    else:
+        try:
+            max_steps = parse_limit_text(raw, "--max-steps")
+        except LimitError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
 
-    return run_repl(max_steps=args.max_steps, lang=_resolve_lang(args))
+    return run_repl(max_steps=max_steps, lang=_resolve_lang(args))
 
 
 def _handle_targets() -> int:
@@ -434,12 +648,40 @@ def _handle_targets() -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    argv = list(sys.argv[1:] if argv is None else argv)
+
+    # `cage` with no arguments prints the usage block to stderr and exits 2, so
+    # scripts keep detecting misuse. `cage -h`/`cage --help` prints the same
+    # block to stdout and exits 0.
+    if not argv:
+        sys.stderr.write(usage_text())
+        return 2
+    if argv[0] in ("-h", "--help"):
+        sys.stdout.write(usage_text())
+        return 0
+
+    parser = build_parser()
+    if argv[0] not in _COMMANDS:
+        parser.print_usage(sys.stderr)
+        print(f"Error: perintah tidak dikenal: {argv[0]}", file=sys.stderr)
+        return 2
+
+    args = parser.parse_args(argv)
+    if getattr(args, "show_help", False):
+        sys.stdout.write(usage_text())
+        return 0
+    if args.command is None:
+        sys.stderr.write(usage_text())
+        return 2
     if args.command == "repl":
         return _handle_repl(args)
     try:
         if args.command == "check":
             return _handle_check(args)
+        if args.command == "dump-ast":
+            return _handle_dump(args, want_ir=False)
+        if args.command == "dump-ir":
+            return _handle_dump(args, want_ir=True)
         if args.command == "build":
             return _handle_build(args)
         if args.command == "run":

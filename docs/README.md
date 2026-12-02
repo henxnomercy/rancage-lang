@@ -1,7 +1,8 @@
 # RANCAGE Documentation Index
 
 This directory contains the full documentation set for the RANCAGE project.
-All paths are relative to the repository root.
+All links in this index are relative to this file (`docs/`); root-level
+documents are linked with `../`.
 
 ## Structure Overview
 

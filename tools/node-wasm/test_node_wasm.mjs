@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { runWasm } from './runner.mjs';
+import { pythonCandidates, resolvePython } from './conformance_adapter.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ADAPTER = path.join(HERE, 'conformance_adapter.mjs');
@@ -114,4 +115,46 @@ test('V0 adapter writes schema-compliant JSON', async () => {
     assert.equal(result.error_category, 'OK');
     assert.equal(result.error_message, null);
   });
+});
+
+test('python resolver picks first working candidate and reports tried failures', () => {
+  const candidates = [
+    { command: 'py', args: ['-3'], label: 'py -3' },
+    { command: 'python3', args: [], label: 'python3' },
+    { command: 'python', args: [], label: 'python' },
+  ];
+  const calls = [];
+  const fakeProbe = (candidate) => {
+    calls.push(candidate.label);
+    if (candidate.label === 'py -3') return { ok: false, reason: 'not found' };
+    if (candidate.label === 'python3') return { ok: true, reason: null };
+    return { ok: false, reason: 'should not be called' };
+  };
+  const resolved = resolvePython(candidates, fakeProbe);
+  assert.equal(resolved.ok, true);
+  assert.equal(resolved.candidate.label, 'python3');
+  assert.deepEqual(calls, ['py -3', 'python3']);
+  assert.equal(resolved.tried[0].ok, false);
+  assert.equal(resolved.tried[1].ok, true);
+});
+
+test('python resolver fails with tried list when no candidate works', () => {
+  const candidates = [
+    { command: 'py', args: ['-3'], label: 'py -3' },
+    { command: 'python', args: [], label: 'python' },
+  ];
+  const resolved = resolvePython(candidates, () => ({ ok: false, reason: 'stub' }));
+  assert.equal(resolved.ok, false);
+  assert.equal(resolved.candidate, null);
+  assert.equal(resolved.tried.length, 2);
+  assert.match(resolved.tried.map((t) => t.label + ':' + t.reason).join(';'), /py -3:stub;python:stub/);
+});
+
+test('python candidate order is platform-sensitive and honors RANCAGE_PYTHON', () => {
+  const win = pythonCandidates('win32', {});
+  assert.deepEqual(win.map((c) => c.label), ['py -3', 'python3', 'python']);
+  const posix = pythonCandidates('linux', {});
+  assert.deepEqual(posix.map((c) => c.label), ['python3', 'python']);
+  const forced = pythonCandidates('win32', { RANCAGE_PYTHON: 'py -3.12' });
+  assert.deepEqual(forced, [{ command: 'py', args: ['-3.12'], label: 'py -3.12' }]);
 });

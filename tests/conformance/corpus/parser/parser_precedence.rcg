@@ -1,0 +1,15 @@
+module parser_precedence;
+
+fn main() -> int {
+    let arithmetic: float = 1 + 2 * 3 - 8 / 4;
+    let modulo: int = 8 % 3;
+    let boolean: bool = !false && true || false;
+    let mixed: bool = 1 + 1 == 2 && 3 > 2;
+    let grouped: bool = (1 + 2) * 3 == 9 || 1 > 2;
+    if (arithmetic == 5.0 && modulo == 2 && boolean && mixed && grouped) {
+        print(arithmetic);
+    } else {
+        print(0);
+    }
+    return 0;
+}

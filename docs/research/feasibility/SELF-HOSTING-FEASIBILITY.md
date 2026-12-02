@@ -6,6 +6,10 @@
 capabilities, define a staged roadmap, and recommend the first implementation task.  
 **Status:** proposal only — no implementation files created or modified.
 
+**Update (2026-12-02):** the capability inventory and Stage 3 criteria were
+refreshed against 0.2.0a1. The staged roadmap in section 5 still records the
+original 0.1 plan; Stages 0 and 1 have since landed.
+
 ## 1. Current state
 
 Canonical implementation lives in `../../../src/rancage/` (Python 3.10+):
@@ -19,7 +23,7 @@ Canonical implementation lives in `../../../src/rancage/` (Python 3.10+):
 - [`cli.py`](../../../src/rancage/cli.py) — `check` / `build` / `run` / `targets`
 
 Language baseline is RANCAGE 0.1 ([`../../../SPEC.md`](../../../SPEC.md) §3). The published `v0.1.0`
-tag is frozen. All 16 existing tests must keep passing.
+tag is frozen. All existing tests must keep passing.
 
 ## 2. RANCAGE 0.1 capability inventory
 
@@ -30,23 +34,23 @@ What the language actually provides, from ../../../SPEC.md §3 and the executabl
 | Scalar types | yes | `int`, `float`, `bool`, `string`, `void` |
 | Functions | yes | typed params + return, module-level only |
 | Variables | yes | `let`, immutable `const`, assignment |
-| Control flow | yes | `if/else`, `while`, `return` |
+| Control flow | yes | `if/else`, `while`, `for`, `break`/`continue`, `return` |
 | Operators | yes | arithmetic, comparison, equality, `&&`, `||`, unary `!`/`-` |
 | `print(value)` | yes | only built-in |
 | Comments | yes | `//`, `/* ... */` |
-| Strings | partial | literals + `+` concat only; **no indexing, length, slice, split, char access** |
-| Collections | **no** | no arrays, lists, tuples, maps, sets |
-| Records/structs/classes | **no** | no user-defined composite types |
+| Strings | partial | literals, `+` concat, indexing, `len`, `slice`, `ord`/`chr`; **no split, no format, no regex** |
+| Collections | partial | lists and string-keyed maps exist; **no tuples, no sets** |
+| Records/structs/classes | yes | user-defined records with named fields |
 | Enums/algebraic types | **no** | none |
 | Pattern matching | **no** | none |
-| Exceptions/errors | **no** | no error type, no try/catch, no error propagation |
+| Exceptions/errors | partial | `try`/`catch` and `throw` exist; there is no error type or error propagation |
 | File I/O | **no** | no `read_file`, `write_file`, no stdlib |
 | Command-line args | **no** | none |
 | Dynamic dispatch | **no** | no function pointers, no closures, no higher-order functions |
-| Recursion | yes | but bounded by VM call-depth limit |
-| String comparison | yes | `==`, `!=` only |
-| Int/float conversion | **no** | no implicit conversion, no casts |
-| Modules/imports | **no** | single-file programs only |
+| Recursion | yes | but bounded by the VM call-depth limit (tunable, see SPEC.md 5.2.1) |
+| String comparison | yes | `==`, `!=`, and the ordering operators `<`, `<=`, `>`, `>=` |
+| Int/float conversion | yes | explicit `int(x)`; `str(x)` formats a scalar; no implicit conversion |
+| Modules/imports | yes | `import` across files; no package system |
 
 ## 3. What a self-hosted compiler needs vs what 0.1 has
 
@@ -54,19 +58,20 @@ Mapping each compiler component to its language requirements:
 
 | Compiler component | Required capabilities | RANCAGE 0.1 support |
 |---|---|---|
-| Lexer | char-by-char access, string indexing, mutable buffers, char classification | **missing**: no string indexing, no char access, no `len` on strings, no char code points |
-| Parser | recursive AST construction, token lists, backtracking | **missing**: no lists/arrays, no records, no recursive data structures |
-| AST | sum types / tagged unions, records with named fields | **missing**: no user-defined types at all |
-| Type checker | symbol tables, scopes, sets, maps | **missing**: no maps/sets, no nested scopes as data |
-| Compiler (IR emit) | mutable instruction lists, patching jump targets | **missing**: no lists, no mutation of collections |
-| VM | stack, locals map, instruction fetch, arithmetic | **partial**: arithmetic and control flow exist, but no stack/list type, no map type, no JSON parse/emit, no file read |
-| CLI driver | file read/write, argv, exit codes | **missing**: no file I/O, no argv, no exit codes |
-| Bytecode format | JSON serialization/deserialization | **missing**: no JSON, no strings-as-data beyond literals |
+| Lexer | char-by-char access, string indexing, mutable buffers, char classification | **present**: string indexing, `len` on strings, `ord`/`chr` for code points; mutable buffers still missing |
+| Parser | recursive AST construction, token lists, backtracking | **present**: lists, records, and recursive data structures exist |
+| AST | sum types / tagged unions, records with named fields | **partial**: records with named fields exist; there is no tagged-union / sum type |
+| Type checker | symbol tables, scopes, sets, maps | **partial**: maps and lists exist; there is no `set` type, and nested scopes are not a data type |
+| Compiler (IR emit) | mutable instruction lists, patching jump targets | **partial**: lists and index assignment exist, so an instruction buffer can be built and patched; there is no JSON emit |
+| VM | stack, locals map, instruction fetch, arithmetic | **partial**: arithmetic, control flow, lists, maps, records, and strings exist; no JSON parse/emit and no file read |
+| CLI driver | file read/write, argv, exit codes | **missing**: no file I/O and no argv; a program can only set its exit status by returning from `main` |
+| Bytecode format | JSON serialization/deserialization | **missing**: no JSON parse/emit; a bytecode reader/writer must be built from the collection primitives |
 
 **Verdict:** RANCAGE 0.1 cannot express any non-trivial part of its own compiler.
-The gap is not incremental — the language lacks the fundamental data-model
-primitives (composite types, collections, string introspection, I/O) that a
-compiler is built from.
+The gap is not incremental — the language still lacks the fundamental data-model
+primitives (a tagged union, JSON, I/O) that a compiler is built from. The
+collection and record primitives this audit originally listed as missing have
+since landed, so the remaining blockers are narrower but still real.
 
 ## 4. Three distinct self-hosting interpretations
 
@@ -85,7 +90,8 @@ bootstrap") conflates three different achievements. They must be separated:
 3. **Fully independent self-hosted toolchain.** A RANCAGE compiler that emits
    native machine code (or another self-contained target) with no Python in the
    loop at all. Requires a native backend, which is explicitly **not** implemented
-   in 0.1 (see `PROJECT_STATUS.md` "Not implemented" and `targets.py`).
+   in 0.1 (see the README "Current Implementation" section and
+   `src/rancage/targets.py`).
 
 Interpretation (1) is the realistic first milestone. (2) is a stretch goal after
 the language matures. (3) is blocked on a native backend and is out of scope for
@@ -107,7 +113,7 @@ Add to the language, behind an explicit version bump (RANCAGE 0.2):
 
 Acceptance criteria:
 - Golden-output tests for each primitive in `tests/`
-- No regression in the existing 16 tests
+- No regression in the existing test suite
 - ../../../SPEC.md updated to match the executable parser
 
 ### Stage 1 — Compiler data model in RANCAGE
@@ -131,9 +137,17 @@ Acceptance criteria:
 ### Stage 3 — Type checker + IR emitter in RANCAGE
 
 Acceptance criteria:
-- `cage check` and `cage build` work when driven by the RANCAGE compiler
-- All 16 existing tests still pass (Python reference remains canonical)
+- The RANCAGE type checker and IR emitter produce the same diagnostics and the
+  same IR as the Python reference for the test corpus
+- All existing tests still pass (Python reference remains canonical)
 - New tests: RANCAGE compiler rejects the same error programs the Python one does
+
+Note: `cage check` and `cage build` cannot themselves be driven by a
+RANCAGE-written compiler yet. Those commands read a file and write a file, and
+the language still has no file I/O, no argv, and no exit code beyond the value
+returned from `main` (see the CLI driver row in section 3). The Stage 3 acceptance criteria are therefore
+expressed as "same diagnostics, same IR" rather than as the CLI commands
+working end to end.
 
 ### Stage 4 — VM in RANCAGE (optional, for interpretation 2)
 
@@ -151,15 +165,15 @@ near-term plan.
 - Stage 0 is a hard prerequisite for Stages 1–4; none of the compiler can be
   written without collections, string introspection, and records.
 - The Python reference compiler must remain canonical during all stages
-  (AGENTS.md rule 1). The RANCAGE compiler is a second implementation that must
+  (project rule). The RANCAGE compiler is a second implementation that must
   agree with the reference on a shared test corpus.
-- The RANCAGE-IR JSON format must not change (AGENTS.md rule 4), so the
-  RANCAGE compiler must emit the same IR schema as `compiler.py`.
-- File I/O for the CLI driver needs a capability-gated host API, which the
-  roadmap (`ROADMAP.md` v0.3 "standard-library design") has not yet specified.
-  The current security policy (SECURITY.md §5) forbids host filesystem access,
-  so a new capability mechanism must be designed before Stage 3 can be a real
-  CLI.
+- The RANCAGE-IR JSON format must not change (project rule), so the RANCAGE
+  compiler must emit the same IR schema as `compiler.py`.
+- File I/O for the CLI driver needs a capability-gated host API. No
+  standard-library capability design has been approved yet. The current
+  security policy (SECURITY.md "Implemented defenses") has no language opcode
+  for host filesystem access, so a new capability mechanism must be designed
+  before Stage 3 can be a real CLI.
 
 ## 7. Risks
 
@@ -167,7 +181,7 @@ near-term plan.
 |---|---|---|
 | Stage 0 changes language semantics / IR | high | Version-bump to 0.2; keep 0.1 frozen; no IR format change |
 | Two implementations drift | high | Byte-for-byte conformance tests against Python reference |
-| Capability-based stdlib not designed yet | medium | Block CLI stage until stdlib design is reviewed (ROADMAP v0.3) |
+| Capability-based stdlib not designed yet | medium | Block CLI stage until a standard-library capability design is approved |
 | Scope creep toward native backend | medium | Interpretation (3) explicitly out of scope; separate proposal |
 | Breaking the 16-test suite | high | Every stage runs `run-tests.cmd` before merge |
 | Owner expectation mismatch | high | This audit must be approved before any code is written |

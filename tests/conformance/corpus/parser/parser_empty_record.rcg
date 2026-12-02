@@ -1,0 +1,15 @@
+module parser_empty_record;
+
+record Empty {
+}
+
+record Outer {
+    inner: Empty;
+}
+
+fn main() -> int {
+    let empty: Empty = Empty { };
+    let outer: Outer = Outer { inner: empty };
+    print(1);
+    return 0;
+}

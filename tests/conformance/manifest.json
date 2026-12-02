@@ -475,6 +475,94 @@
       "expected_stdout": "",
       "expected_error_phase": "execute",
       "expected_error_category": "RUNTIME_ERROR"
+    },
+    {
+      "id": "pos_031_str_scalars",
+      "fixture": "positive/pos_031_str_scalars.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "42\n1e+16\n1e-05\ntrue\nfalse\nnull\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_032_float_format_edges",
+      "fixture": "positive/pos_032_float_format_edges.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "-0.0\n1e-05\n1e+16\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_033_keys_insertion_order",
+      "fixture": "positive/pos_033_keys_insertion_order.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "3\nzebra\napple\nmango\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_034_keys_after_remove_reinsert",
+      "fixture": "positive/pos_034_keys_after_remove_reinsert.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "true\n3\na\nc\nb\n9\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_035_int_parses_strings",
+      "fixture": "positive/pos_035_int_parses_strings.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "42\n7\n-7\n42\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_036_int_numeric_and_bool",
+      "fixture": "positive/pos_036_int_numeric_and_bool.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "3\n-3\n1\n0\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_037_record_equality_by_value",
+      "fixture": "positive/pos_037_record_equality_by_value.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "true\nfalse\nfalse\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_038_record_types_are_nominal",
+      "fixture": "positive/pos_038_record_types_are_nominal.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "false\ntrue\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_039_string_ordering",
+      "fixture": "positive/pos_039_string_ordering.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "true\ntrue\ntrue\ntrue\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_040_astral_len_and_get",
+      "fixture": "positive/pos_040_astral_len_and_get.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "1\n3\ntrue\n128512\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_041_astral_slice_by_codepoint",
+      "fixture": "positive/pos_041_astral_slice_by_codepoint.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "true\ntrue\ntrue\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
     }
   ]
 }

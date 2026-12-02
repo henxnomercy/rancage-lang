@@ -7,6 +7,8 @@ from typing import Any
 class Span:
     line: int
     column: int
+    end_line: int = 0
+    end_column: int = 0
 
 @dataclass
 class FieldDecl:
@@ -31,6 +33,7 @@ class Program:
     module: str = "main"
     records: list[RecordDecl] = field(default_factory=list)
     imports: list[ImportDecl] = field(default_factory=list)
+    span: Span | None = None
 
 @dataclass
 class Param:

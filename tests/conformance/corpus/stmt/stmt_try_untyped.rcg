@@ -1,0 +1,18 @@
+module stmt_try_untyped;
+
+fn fail(flag: bool) -> int {
+    if (flag) {
+        throw "gagal";
+    }
+    return 1;
+}
+
+fn main() -> int {
+    try {
+        let value: int = fail(true);
+        print(value);
+    } catch (err) {
+        print(err);
+    }
+    return 0;
+}

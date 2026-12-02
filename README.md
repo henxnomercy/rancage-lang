@@ -92,8 +92,8 @@ The spirit of the name — *cakap* (eloquence), *cekatan* (agility), *kreatif*, 
 - Operators: arithmetic, comparison, equality, boolean
 - Comments: `//` and `/* ... */`
 - Collections: list, map, record instantiation and field access
-- Nullable types and indexing (including negative index and unicode string indexing)
-- Intrinsics: `len`, `push`, `pop`, `ord`, `chr`, `slice`, `map_has`, `map_remove`, `str`, `keys`, `int`, etc.
+- Nullable types and indexing (Unicode strings by code point; negative indices are rejected)
+- Intrinsics: `print`, `len`, `push`, `pop`, `ord`, `chr`, `slice`, `map_has`, `map_remove`, `str`, `keys`, `int`
 - Error handling: `try`/`catch`/`throw` (English and Sundanese preset `coba`/`tewak`/`balang`)
 - Modules/imports with depth limit and cyclic-import rejection
 - Static type checking before code generation
@@ -110,8 +110,8 @@ RANCAGE V1 uses five artifact types:
 | Artifact | Role |
 |---|---|
 | `.rcg` | Primary RANCAGE source file (English or ASCII Sundanese preset). |
-| `rancage.toml` | Project manifest and sandbox/build policy (`entry`, `preset`, `[sandbox]`, `[build]`). |
-| `.rcb` | RANCAGE-IR bytecode in encrypted RCB3 envelope (HMAC-SHA256 integrity) emitted by `rancage build --target rcb`/`all` and executed by the reference VM; legacy plain JSON still readable. V0 conformance fixtures live in `tests/conformance/fixtures/*.rcb`. |
+| `rancage.toml` | Project manifest and sandbox/build policy (`entry`, `preset`, `[sandbox]`, `[limits]`, `[build]`). |
+| `.rcb` | RANCAGE-IR bytecode in encrypted RCB3 envelope (HMAC-SHA256 integrity) emitted by `rancage build --target rcb`/`all` and executed by the reference VM; legacy plain JSON still readable. V0 conformance fixtures live in `tests/conformance/fixtures/**/*.rcb`. |
 | `.wasm` | Experimental WebAssembly output emitted by `rancage build --target wasm`/`all`. |
 | `.cage` | V1 sandboxed executable capsule (`RCGCAGE1`) produced by `rancage pack`. Legacy UTF-8 `.cage` source files remain readable for backward compatibility. |
 
@@ -179,6 +179,88 @@ Canonical extensions: `.rcg` for source, `.rcb` for compiled bytecode, `.wasm` f
 .\cage.cmd targets
 ```
 
+Running `cage` with no arguments prints a usage block to stderr and exits 2.
+`cage -h` (or `cage --help`) prints the same block to stdout and exits 0.
+
+### AST and IR dumps
+
+`cage dump-ast FILE` writes one canonical JSON document of the parsed AST to
+stdout and exits 0. `cage dump-ir FILE` does the same for the compiled
+RANCAGE-IR. Both take the same `FILE` argument and `--lang`/`--preset` options
+as `cage check`; on a lex, parse, type, or import error they print the same
+stderr text and exit code as `cage check FILE` (1).
+
+The output is for structural diffing, for example comparing a future
+RANCAGE-written frontend against the Python reference; it is not a stable public
+format and the AST field set may grow. The text is UTF-8 without a BOM, with
+sorted keys, compact separators, and a trailing newline. Every AST node carries
+a `span` (`line`, `column`, `end_line`, `end_column`). Integer literals never
+carry a decimal point and float literals always do (`42` versus `4.0`).
+
+### Runtime limits
+
+Three execution bounds are tunable: instruction steps, call depth, and allocated
+units. A program that needs a bigger budget must ask for it explicitly; no limit
+is raised automatically.
+
+```bash
+cage run src/main.rcg --max-steps 5000000 --max-depth 4096 --max-allocated-units 8000000
+```
+
+The effective value is resolved as **CLI flag > manifest `[limits]` table >
+`[sandbox]` table > built-in default**. The `[limits]` table in `rancage.toml`
+sets the same keys:
+
+```toml
+[limits]
+max_steps = 5000000
+max_depth = 4096
+max_allocated_units = 8000000
+```
+
+For a standalone source file the built-in defaults are 1,000,000 steps, depth
+128, and 2,000,000 allocated units. For a project with a `rancage.toml`, the
+`[sandbox]` table is the base; its own defaults are 100,000 / 64 / 16,384, so a
+project can be stricter than a standalone file even before `[limits]` is set. A
+key omitted from `[limits]` keeps the `[sandbox]` value (or the built-in default
+when no manifest applies).
+
+The flags are accepted by `cage run`. `cage repl` accepts only `--max-steps`.
+A CLI flag value must be a positive ASCII base-10 integer: zero, negative
+values, `+5`, floats such as `1.5`, `1_000`, `0x10`, an empty string, and
+non-ASCII digits are rejected rather than clamped, so a limit can never be
+disabled by accident. A malformed flag exits 2 without running the program.
+
+A `[limits]` value is parsed as a TOML integer, so TOML integer syntax applies:
+`0x10` (16) and `1_000` (1000) are valid TOML integers and are accepted. A
+value that is not a positive integer, or a non-integer TOML type, is a load
+error that exits 1 and names the offending key. An unknown `[limits]` key is
+also a load error.
+
+The JavaScript runtime clamps a requested depth limit to 1,024. Python's own
+recursion limit (about 1,000 frames) can fire before a larger VM depth limit, so
+a very deep recursion may fail with a Python recursion error even when the VM
+budget is higher. The other runtime caps (collection size 100,000, string length
+1,000,000, functions 10,000, instructions per function 1,000,000, format depth
+32) are fixed and not tunable. See [SPEC.md](SPEC.md) section 5.2.1.
+
+The REPL prompt is `❯ ` (U+276F followed by a space), with an ASCII `> ` fallback
+on consoles that cannot encode it.
+
+### Exit codes
+
+The Python CLI uses 2 for usage and flag errors (including a malformed
+`--max-*` value or an unknown command) and 1 for compile, configuration/manifest,
+runtime, and resource-limit failures. Otherwise the exit status is the value
+returned by `main`, so a normal success is 0 and a program can deliberately
+return another code (for example, `return 3` exits 3).
+
+The JavaScript runner (`tools/node-wasm/ir-runner.mjs`) uses its own convention:
+it exits 0 for any program outcome, including a program that returns a nonzero
+value or hits a runtime error, and 2 only for file or IR-format errors. Its JSON
+result carries the program's `exitCode` separately. Do not conflate the two
+conventions.
+
 ## Examples
 
 - `examples/hello.rcg` — canonical hello program
@@ -202,7 +284,7 @@ or on Linux/macOS:
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-**Actual result:** `Ran 221 tests in < 3s - OK`.
+**Actual result (2026-12-02):** `Ran 385 tests in 77.168s`, then `OK`.
 
 The Windows standalone workflow builds one-file and one-folder variants and runs executable smoke tests. `--version`, source validation/execution, bytecode build, and bytecode execution have been manually tested for the example programs on Windows without a separate Python installation.
 
@@ -220,7 +302,10 @@ Public visibility on GitHub does not make RANCAGE Core open-source. GitHub's Ter
 
 ## Project Status and Future Direction
 
-`v0.1.0` remains the frozen initial release. `0.2.0-alpha.1` is an unreleased development preview focused on Windows standalone packaging. The language grammar and semantics are not intentionally changed in this preview.
+`v0.1.0` remains the frozen initial release. `0.2.0-alpha.1` is an unreleased
+development preview that began as a Windows standalone packaging preview; later
+unreleased work adds tunable runtime limits, string ordering, and the `int`/`str`
+conversion intrinsics. See [CHANGELOG.md](CHANGELOG.md).
 
 - **Implemented:** reference Python compiler and VM, `.rcg`/`.rcb`/`.wasm`/`.cage` (RCGCAGE1), `rancage.toml` project manifests, static type checking, collections, nullable types, error handling, imports, CLI, wasm emitter (experimental), Sundanese preset.
 - **In development:** Windows standalone packaging pipeline (PyInstaller).

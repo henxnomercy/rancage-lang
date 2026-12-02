@@ -1,0 +1,51 @@
+modul su_full;
+
+wangun Titik {
+    x: int;
+    y: int;
+}
+
+pungsi itung(n: int) -> int {
+    lamun (n < 0) {
+        balang "negatif";
+    }
+    balik n * 2;
+}
+
+pungsi taya() -> void {
+    balik;
+}
+
+pungsi main() -> int {
+    tetep asal: Titik = Titik { x: 1, y: 2 };
+    pasang total: int = 0;
+    pasang i: int = 0;
+    salila (i < 3) {
+        i = i + 1;
+        lamun (i == 2) {
+            tuluy;
+        }
+        total = total + i;
+    }
+    pikeun (pasang j: int = 0; j < 3; j = j + 1) {
+        lamun (j == 2) {
+            eureun;
+        }
+        total = total + j;
+    }
+    coba {
+        total = total + itung(-1);
+    } tewak (err: string) {
+        citak(err);
+    }
+    taya();
+    pasang b: bool = bener;
+    pasang s: bool = salah;
+    pasang n: int? = kosong;
+    lamun (b && !s && n == kosong) {
+        citak(total + asal.x + asal.y);
+    } lain {
+        citak(0);
+    }
+    balik 0;
+}

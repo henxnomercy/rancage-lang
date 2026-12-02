@@ -1,0 +1,19 @@
+module parser_trailing_commas;
+
+record Pair {
+    left: int;
+    right: int;
+}
+
+fn sum3(a: int, b: int, c: int,) -> int {
+    return a + b + c;
+}
+
+fn main() -> int {
+    let xs: list[int] = [1, 2, 3,];
+    let p: Pair = Pair { left: 4, right: 5, };
+    let m: map[string, int] = {"a": 1, "b": 2,};
+    let total: int = sum3(xs[0], xs[1], xs[2],);
+    print(total + p.left + p.right + m["a"]);
+    return 0;
+}

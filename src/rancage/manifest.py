@@ -5,6 +5,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .limits import LIMIT_NAMES, LimitError, parse_limit_value
+
 try:  # Python 3.11+
     import tomllib  # type: ignore[attr-defined]
     _HAVE_TOMLLIB = True
@@ -33,6 +35,19 @@ class SandboxConfig:
 
 
 @dataclass(frozen=True)
+class LimitsConfig:
+    """Optional runtime limits for ``cage run``.
+
+    Every field is ``None`` when the manifest does not set it, which means
+    "use the built-in default" unless a CLI flag overrides it.
+    """
+
+    max_steps: int | None = None
+    max_depth: int | None = None
+    max_allocated_units: int | None = None
+
+
+@dataclass(frozen=True)
 class BuildConfig:
     target: str = "vm"
     out_dir: str = "dist"
@@ -43,7 +58,7 @@ class ManifestConfig:
     project: ProjectConfig
     sandbox: SandboxConfig
     build: BuildConfig
-
+    limits: LimitsConfig = field(default_factory=LimitsConfig)
 
 _PRESETS = {"en", "sunda"}
 _TARGETS = {"vm", "wasm"}
@@ -124,12 +139,17 @@ def _validate_manifest(data: dict[str, Any], path: Path) -> ManifestConfig:
     if not isinstance(assets, list) or not all(isinstance(a, str) for a in assets):
         raise ManifestError(f"{path}: project.assets must be an array of strings")
 
-    max_steps = int(sandbox.get("max_steps", 100_000))
-    max_depth = int(sandbox.get("max_depth", 64))
-    max_allocated_units = int(sandbox.get("max_allocated_units", 16_384))
-    for label, value in (("max_steps", max_steps), ("max_depth", max_depth), ("max_allocated_units", max_allocated_units)):
-        if not isinstance(value, int) or value < 1:
-            raise ManifestError(f"{path}: sandbox.{label} must be a positive integer, got {value!r}")
+    def sandbox_value(name: str, default: int) -> int:
+        try:
+            return parse_limit_value(
+                sandbox.get(name, default), f"{path}: sandbox.{name}", name
+            )
+        except LimitError as exc:
+            raise ManifestError(str(exc)) from exc
+
+    max_steps = sandbox_value("max_steps", 100_000)
+    max_depth = sandbox_value("max_depth", 64)
+    max_allocated_units = sandbox_value("max_allocated_units", 16_384)
 
     target = str(build.get("target", "vm"))
     out_dir = str(build.get("out_dir", "dist"))
@@ -138,11 +158,42 @@ def _validate_manifest(data: dict[str, Any], path: Path) -> ManifestConfig:
     if not out_dir:
         raise ManifestError(f"{path}: build.out_dir must be a non-empty string")
 
+    limits = _validate_limits(data.get("limits"), path)
+
     return ManifestConfig(
         project=ProjectConfig(name=name, version=version, entry=entry, preset=preset, assets=assets),
         sandbox=SandboxConfig(max_steps=max_steps, max_depth=max_depth, max_allocated_units=max_allocated_units),
         build=BuildConfig(target=target, out_dir=out_dir),
+        limits=limits,
     )
+
+
+def _validate_limits(raw: Any, path: Path) -> LimitsConfig:
+    """Validate the optional ``[limits]`` table.
+
+    A malformed value is a load error that names the offending key. An absent
+    table means "no manifest limits"; every field stays ``None`` so the CLI
+    can tell "not set" apart from "set to the default value".
+    """
+    if raw is None:
+        return LimitsConfig()
+    if not isinstance(raw, dict):
+        raise ManifestError(f"{path}: limits must be a table")
+    unknown = sorted(set(raw) - set(LIMIT_NAMES))
+    if unknown:
+        raise ManifestError(f"{path}: unknown limits key(s): {', '.join(unknown)}")
+    values: dict[str, int | None] = {}
+    for name in LIMIT_NAMES:
+        if name not in raw:
+            values[name] = None
+            continue
+        try:
+            values[name] = parse_limit_value(
+                raw[name], f"{path}: limits.{name}", name
+            )
+        except LimitError as exc:
+            raise ManifestError(str(exc)) from exc
+    return LimitsConfig(**values)
 
 
 def load_manifest(path: Path) -> ManifestConfig:
@@ -191,6 +242,11 @@ def render_default_manifest(name: str, preset: str = "en") -> str:
         "max_steps = 100000\n"
         "max_depth = 64\n"
         "max_allocated_units = 16384\n"
+        "\n"
+        "# Runtime limits for `cage run`. Omit a key to use the built-in default.\n"
+        "# A CLI flag (--max-steps / --max-depth / --max-allocated-units) wins\n"
+        "# over these values.\n"
+        "[limits]\n"
         "\n"
         "[build]\n"
         'target = "vm"\n'

@@ -12,7 +12,16 @@ preview. The frozen `v0.1.0` tag is not promised ongoing security maintenance.
 ## Implemented defenses
 
 - Static type checking during source compilation.
-- JSON-only bytecode loading (no pickle or arbitrary-code deserialization).
+- Versioned containers instead of executable serialization: `.rcb` is the RCB3
+  binary envelope (magic, version 1, HKDF-SHA256-derived keys, HMAC-SHA256
+  keystream and tag) whose payload is JSON RANCAGE-IR, and `RCGCAGE1` `.cage`
+  capsules wrap an RCB3 IR plus SHA-256-checked assets. Loading verifies the
+  RCB3 HMAC before `json.loads`; it never uses pickle or arbitrary-code
+  deserialization. These checks detect corruption and casual edits, not an
+  attacker who controls the file: the capsule header and asset digests are
+  plain SHA-256 in the same file, not MAC-authenticated, and the default RCB3
+  key ships with the client. The RCB3 loader also has no ciphertext size cap,
+  so IR structure limits apply only after decoding.
 - Opcode allowlist validation.
 - Execution-step and call-depth limits.
 - No language opcodes for filesystem, network, process creation, dynamic

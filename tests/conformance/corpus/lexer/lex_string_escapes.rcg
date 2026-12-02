@@ -1,0 +1,19 @@
+module lex_string_escapes;
+
+fn main() -> int {
+    let tab: string = "a\tb";
+    let newline: string = "baris1\nbaris2";
+    let carriage: string = "kiri\rkanan";
+    let quote: string = "kutip: \"x\"";
+    let backslash: string = "satu\\dua";
+    let empty: string = "";
+    let astral: string = "😀";
+    print(tab);
+    print(newline);
+    print(carriage);
+    print(quote);
+    print(backslash);
+    print(len(empty));
+    print(len(astral));
+    return 0;
+}

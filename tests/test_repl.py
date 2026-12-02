@@ -88,7 +88,7 @@ class ReplBannerAndPromptTests(unittest.TestCase):
 
     def test_prompt_switches_to_continuation_after_first_line(self):
         h = _Harness()
-        self.assertEqual(h.session.prompt, ">>> ")
+        self.assertEqual(h.session.prompt, "\u276f ")
         h.feed("let x: int = 1;")
         self.assertEqual(h.session.prompt, "... ")
 

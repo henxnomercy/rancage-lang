@@ -197,16 +197,49 @@ Host values are used under strict validation: Python `int` bounded to signed 64-
 
 | Limit | Value |
 |---|---|
-| Instruction steps | 1,000,000 (CLI `--max-steps` override) |
-| Call depth | 128 |
+| Instruction steps | 1,000,000 (overridable, see below) |
+| Call depth | 128 (overridable, see below) |
 | Collection size | 100,000 elements/entries |
 | String length | 1,000,000 |
-| Allocated units | 2,000,000 |
+| Allocated units | 2,000,000 (overridable, see below) |
 | Functions / record types | 10,000 each |
 | Instructions per function | 1,000,000 |
 | Value formatting depth | 32 (cycle-safe formatting) |
 
 Limits are enforced by the VM, including allocation accounting for collection and string creation. Exceeding a limit raises a runtime error rather than continuing execution.
+
+The three tunable values in the table are the built-in defaults for a standalone
+source file. A project with a `rancage.toml` starts from its `[sandbox]` table
+instead; see 5.2.1.
+
+#### 5.2.1 Tunable limits
+
+Three execution bounds are tunable: the instruction-step budget, the call depth, and the allocation budget. The built-in defaults above are never raised automatically; a program that needs a deeper stack must ask for it explicitly.
+
+The effective value is resolved with this precedence:
+
+    CLI flag  >  manifest [limits] table  >  manifest [sandbox] table  >  built-in default
+
+The CLI flags are `--max-steps N`, `--max-depth N`, and `--max-allocated-units N`, accepted by `cage run` (and by `cage repl` for `--max-steps` only). They are silent knobs: a normal run prints nothing extra.
+
+The optional `[limits]` table in `rancage.toml` sets the same three keys:
+
+```toml
+[limits]
+max_steps = 5000000
+max_depth = 4096
+max_allocated_units = 8000000
+```
+
+A key omitted from `[limits]` keeps the value from the project's `[sandbox]` table. A key omitted from both keeps the built-in default. The `[sandbox]` table's own defaults are 100,000 steps, depth 64, and 16,384 allocated units, so a manifest project is stricter than a standalone file unless it sets these keys. A key set in `[limits]` overrides the same key in `[sandbox]`.
+
+A CLI flag value must be a positive ASCII base-10 integer. Zero, a negative value, `+5`, a float such as `1.5`, `1_000`, `0x10`, an empty string, and non-ASCII digits are all rejected rather than clamped, so a limit can never be disabled by accident. A malformed CLI flag is a usage error that exits with status 2 and does not run the program.
+
+A `[limits]` value is parsed as a TOML integer, so TOML integer syntax applies: `0x10` (16) and `1_000` (1000) are valid TOML integers and are accepted. A value that is not a positive integer, or a non-integer TOML type, is a load error that exits with status 1 and names the offending key. An unknown `[limits]` key is also a load error. Otherwise the CLI exit status is the value returned by `main` (0 for a normal success); compile, configuration/manifest, runtime, and resource-limit failures exit with status 1.
+
+Implementation note for the reference runtimes: the JavaScript runtime clamps a requested depth limit to 1,024. The Python VM runs on the interpreter stack, so Python's own recursion limit (about 1,000 frames) can fire before a larger VM depth limit is reached.
+
+The limits that are *not* listed above remain fixed: collection size, string length, function count, instructions per function, and formatting depth are not tunable.
 
 ### 5.3 Standard library policy
 
@@ -225,7 +258,7 @@ Implemented controls:
 - No host filesystem, network, process, or native-call opcodes.
 - Dedicated record objects to avoid host attribute injection.
 
-These controls suit a learning/reference implementation, not a security certification. `.rcb` is readable and editable; no obfuscation, cryptography, sandbox certification, or anti-tamper system exists.
+These controls suit a learning/reference implementation, not a security certification. `.rcb` files use the encrypted RCB3 envelope (keystream encryption plus an HMAC-SHA256 tag), so a byte edit is rejected at load time. Legacy plain JSON `.rcb` is still accepted and remains readable and editable. Because a client that runs the VM holds the key, RCB3 provides casual-inspection confidentiality and tamper detection, not an absolute secret vault. There is no obfuscation, sandbox certification, or anti-tamper system beyond that envelope.
 
 Planned controls (not implemented): reproducible-build checks, optional separately versioned obfuscation, integrity and anti-tamper signals, SBOM, signed artifacts, and vulnerability reporting.
 
@@ -236,7 +269,7 @@ Secret management guidance: do not embed private keys or authoritative business 
 - `v0.1.0` is frozen. Changes to its semantics or to the IR schema require a separately reviewed, versioned proposal and owner approval.
 - The reference VM accepts IR versions 0.1 and 0.2; other versions are rejected.
 - Each release must include lexer/parser tests, positive and negative type tests, VM/backend conformance tests, example output tests, per-backend feature declarations, and a backward-compatibility statement.
-- Current verification: 306 unit and integration tests under `tests/`, run with `PYTHONPATH=src python -m unittest discover -s tests -v` (or `run-tests.cmd` on Windows). The 58-case conformance corpus runs with `python tests/conformance/run_conformance.py`.
+- Current verification: 385 unit and integration tests under `tests/`, run with `PYTHONPATH=src python -m unittest discover -s tests -v` (or `run-tests.cmd` on Windows). The 69-case conformance corpus runs with `python tests/conformance/run_conformance.py`.
 
 ## 8. Versioning
 

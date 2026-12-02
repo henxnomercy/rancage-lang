@@ -8,6 +8,8 @@ class Token:
     value: str
     line: int
     column: int
+    end_line: int = 0
+    end_column: int = 0
 
 class RancageSyntaxError(Exception):
     def __init__(self, message: str, line: int, column: int):
@@ -118,7 +120,10 @@ class Lexer:
         return ch
 
     def _add(self, kind: str, value: str, line: int, column: int) -> None:
-        self.tokens.append(Token(kind, value, line, column))
+        # The lexer has already advanced past the token, so the current cursor
+        # is the exclusive end position. Both are 1-based and stay on the same
+        # line for every token RANCAGE accepts (strings cannot span lines).
+        self.tokens.append(Token(kind, value, line, column, self.line, self.column))
 
     def tokenize(self) -> list[Token]:
         while self._peek() != "\0":

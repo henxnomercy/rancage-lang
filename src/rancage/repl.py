@@ -43,8 +43,12 @@ BANNER = (
     "Ketik :help untuk daftar perintah.",
 )
 
-PROMPT_PRIMARY = ">>> "
+PROMPT_PRIMARY = "\u276f "
 PROMPT_CONTINUE = "... "
+
+# Fallback prompt for consoles that cannot encode the primary prompt. The
+# session keeps using it instead of crashing the REPL.
+PROMPT_FALLBACK = "> "
 
 EXIT_MESSAGE = "Sesi berakhir."
 CANCEL_MESSAGE = "Buffer dikosongkan."
@@ -236,6 +240,23 @@ class ReplSession:
         self.discard()
 
 
+def _write_prompt(stream: TextIO, text: str) -> str:
+    """Write a prompt to the stream, falling back when it cannot be encoded.
+
+    A legacy console that cannot encode the primary prompt would otherwise
+    raise ``UnicodeEncodeError`` and kill the session. In that case the
+    ASCII fallback prompt is used instead.
+    """
+    try:
+        stream.write(text)
+        stream.flush()
+    except UnicodeEncodeError:
+        stream.write(PROMPT_FALLBACK)
+        stream.flush()
+        return PROMPT_FALLBACK
+    return text
+
+
 def run_repl(
     stdin: LineReader | None = None,
     stdout: TextIO | None = None,
@@ -260,8 +281,7 @@ def run_repl(
     session = ReplSession(out=out, err=err, max_steps=max_steps, lang=lang)
     consecutive_interrupts = 0
     while session.active:
-        stdout.write(session.prompt)
-        stdout.flush()
+        _write_prompt(stdout, session.prompt)
         try:
             line = stdin.readline()
         except KeyboardInterrupt:

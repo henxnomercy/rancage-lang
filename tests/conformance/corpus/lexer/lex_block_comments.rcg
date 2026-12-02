@@ -1,0 +1,11 @@
+/* Blok komentar
+   dengan tanda * dan / di dalamnya. */
+module lex_block_comments; // komentar baris biasa
+
+fn main() -> int {
+    /* komentar di antara dua statement */ let x: int = 1;
+    print(x); // komentar di akhir baris
+    return 0;
+}
+
+/* komentar penutup */

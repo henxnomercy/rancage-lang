@@ -1,0 +1,23 @@
+module parser_empty_blocks;
+
+fn noop() -> void {
+}
+
+fn main() -> void {
+    let flag: bool = false;
+    if (flag) {
+    } else {
+    }
+    while (flag) {
+    }
+    for (; flag; ) {
+    }
+    for (;;) {
+        break;
+    }
+    try {
+    } catch (e: string) {
+    }
+    noop();
+    return;
+}

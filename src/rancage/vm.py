@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import math
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +21,9 @@ class _RancageUserThrow(Exception):
 
 MAX_STEPS = 1_000_000
 MAX_DEPTH = 128
+# Larger values are rejected before execution: the reference VM is recursive,
+# so this is the deepest limit Python can honour reliably.
+MAX_DEPTH_CEILING = 1024
 MAX_COLLECTION_SIZE = 100_000
 MAX_STRING_LENGTH = 1_000_000
 MAX_FUNCTIONS = 10_000
@@ -219,10 +223,12 @@ class VirtualMachine:
                 if op in no_arg and len(instruction) != 1:
                     raise RancageRuntimeError(f"Arity instruksi {op} tidak valid")
                 if op == "SETUP_TRY":
-                    if len(instruction) != 2 or not isinstance(instruction[1], int) or instruction[1] < 0:
+                    if (len(instruction) != 2 or not isinstance(instruction[1], int)
+                            or isinstance(instruction[1], bool) or not 0 <= instruction[1] <= len(code)):
                         raise RancageRuntimeError("Operand SETUP_TRY tidak valid")
                 elif op in ("BREAK", "CONTINUE"):
-                    if len(instruction) != 2 or not isinstance(instruction[1], int) or instruction[1] < 0:
+                    if (len(instruction) != 2 or not isinstance(instruction[1], int)
+                            or isinstance(instruction[1], bool) or not 0 <= instruction[1] <= len(code)):
                         raise RancageRuntimeError(f"Operand {op} tidak valid")
                 elif op == "PUSH":
                     if len(instruction) != 2 or not (instruction[1] is None or type(instruction[1]) in (bool, int, float, str)):
@@ -280,6 +286,23 @@ class VirtualMachine:
                         raise RancageRuntimeError(f"Operand {op} tidak valid")
 
     def run(self):
+        if self.max_depth > MAX_DEPTH_CEILING:
+            raise RancageRuntimeError(
+                "Batas kedalaman pemanggilan fungsi terlampaui "
+                f"(maksimum {MAX_DEPTH_CEILING})"
+            )
+        previous_limit = sys.getrecursionlimit()
+        needed_limit = self.max_depth + 200
+        raised_limit = needed_limit > previous_limit
+        if raised_limit:
+            sys.setrecursionlimit(needed_limit)
+        try:
+            return self._run_entry()
+        finally:
+            if raised_limit:
+                sys.setrecursionlimit(previous_limit)
+
+    def _run_entry(self):
         entry = self.program["entry"]
         try:
             result = self._call(entry, [], 0)
