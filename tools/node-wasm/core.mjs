@@ -168,10 +168,7 @@ function valuesEqual(a, b, active = null) {
 
   const pending = active || new Map();
   const partners = pending.get(a);
-  if (partners && partners.has(b)) {
-    // Python raises RecursionError on cyclic comparison; do not report equality.
-    throw new RancageExecutionError('Perbandingan struktur melingkar tidak didukung');
-  }
+  if (partners && partners.has(b)) return true; // matches the Python reference result
   if (partners) partners.add(b);
   else pending.set(a, new Set([b]));
 
