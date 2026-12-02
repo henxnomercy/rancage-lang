@@ -57,6 +57,7 @@ Thumbs.db
 /_examples_list.txt
 tools/_probe*.py
 tests/conformance/_*
+!tests/conformance/__init__.py
 tests/conformance/fix_*.py
 tests/conformance/parity-summary.json
 tests/conformance/R[0-9]-*.md

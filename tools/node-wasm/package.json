@@ -8,6 +8,6 @@
     "test": "node --test test_node_wasm.mjs"
   },
   "engines": {
-    "node": ">=20.0.0"
+    "node": ">=22.0.0"
   }
 }

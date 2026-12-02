@@ -27,7 +27,7 @@ const MAX_INT64 = (1n << 63n) - 1n;
 const INTRINSIC_ARITY = {
   print: 1, len: 1, push: 2, pop: 1, ord: 1, chr: 1,
   slice: 3, map_has: 2, map_remove: 2,
-  str: 1, keys: 1,
+  str: 1, keys: 1, int: 1,
 };
 
 const MAX_FUNCTIONS = 10_000;
@@ -142,23 +142,22 @@ function compareNumbers(a, b) {
   if (Number.isNaN(float)) return null;
   if (float === Infinity) return -flipped;
   if (float === -Infinity) return flipped;
-  const whole = Math.trunc(float);
-  if (Number.isSafeInteger(whole)) {
-    const bound = BigInt(whole);
-    let cmp = int < bound ? -1 : int > bound ? 1 : 0;
-    if (cmp === 0) {
-      const fraction = float - whole;
-      cmp = fraction > 0 ? -1 : fraction < 0 ? 1 : 0;
-    }
+  if (Number.isInteger(float)) {
+    const exact = BigInt(float);
+    const cmp = int < exact ? -1 : int > exact ? 1 : 0;
     return flipped * cmp;
   }
-  // ponytail: |float| beyond 2^53 compares approximately; upgrade to exact if it ever matters.
-  const asNumber = Number(int);
-  const cmp = asNumber < float ? -1 : asNumber > float ? 1 : 0;
+  const whole = Math.trunc(float);
+  const bound = BigInt(whole);
+  let cmp = int < bound ? -1 : int > bound ? 1 : 0;
+  if (cmp === 0) {
+    const fraction = float - whole;
+    cmp = fraction > 0 ? -1 : fraction < 0 ? 1 : 0;
+  }
   return flipped * cmp;
 }
 
-function valuesEqual(a, b, pairs = null) {
+function valuesEqual(a, b, active = null) {
   if (a === b) return true;
   if (isNumber(a) || isNumber(b)) {
     return isNumber(a) && isNumber(b) && compareNumbers(a, b) === 0;
@@ -167,24 +166,34 @@ function valuesEqual(a, b, pairs = null) {
   if (typeof a !== typeof b) return false;
   if (typeof a !== 'object') return false;
 
-  const seen = pairs || new Map();
-  const known = seen.get(a);
-  if (known && known.has(b)) return true;
-  if (!known) seen.set(a, new Set([b]));
-  else known.add(b);
-
-  let equal = false;
-  if (Array.isArray(a) && Array.isArray(b)) {
-    equal = a.length === b.length && a.every((item, index) => valuesEqual(item, b[index], seen));
-  } else if (a instanceof Map && b instanceof Map) {
-    equal = a.size === b.size
-      && [...a].every(([key, value]) => b.has(key) && valuesEqual(value, b.get(key), seen));
-  } else if (a instanceof RancageRecord && b instanceof RancageRecord) {
-    equal = a.name === b.name
-      && a.fields.size === b.fields.size
-      && [...a.fields].every(([key, value]) => b.fields.has(key) && valuesEqual(value, b.fields.get(key), seen));
+  const pending = active || new Map();
+  const partners = pending.get(a);
+  if (partners && partners.has(b)) {
+    // Python raises RecursionError on cyclic comparison; do not report equality.
+    throw new RancageExecutionError('Perbandingan struktur melingkar tidak didukung');
   }
-  return equal;
+  if (partners) partners.add(b);
+  else pending.set(a, new Set([b]));
+
+  try {
+    if (Array.isArray(a)) {
+      return Array.isArray(b)
+        && a.length === b.length
+        && a.every((item, index) => valuesEqual(item, b[index], pending));
+    }
+    if (a instanceof Map && b instanceof Map) {
+      return a.size === b.size
+        && [...a].every(([key, value]) => b.has(key) && valuesEqual(value, b.get(key), pending));
+    }
+    if (a instanceof RancageRecord && b instanceof RancageRecord) {
+      return a.name === b.name
+        && a.fields.size === b.fields.size
+        && [...a.fields].every(([key, value]) => b.fields.has(key) && valuesEqual(value, b.fields.get(key), pending));
+    }
+    return false;
+  } finally {
+    pending.get(a).delete(b);
+  }
 }
 
 function decodeTyped(raw) {
@@ -201,13 +210,14 @@ function decodeTyped(raw) {
     if (keys.length !== 2) throw new RancageFormatError('Konstanta PUSH tidak valid');
     if (typeof raw.v === 'bigint') return checkInt(raw.v);
     if (typeof raw.v === 'number') {
-      if (!Number.isInteger(raw.v)) throw new RancageFormatError('Konstanta PUSH tidak valid');
+      if (!Number.isSafeInteger(raw.v)) throw new RancageFormatError('Konstanta integer di luar batas 64-bit');
       return checkInt(BigInt(raw.v));
     }
-    if (typeof raw.v === 'string' && /^-?\d+$/.test(raw.v)) return checkInt(BigInt(raw.v));
+    if (typeof raw.v === 'string' && /^-?\d+$/.test(raw.v)) return checkInt(exactBigInt(raw.v));
     if (raw.v && typeof raw.v === 'object' && typeof raw.v.$exactInt === 'string'
         && Object.keys(raw.v).length === 1) {
-      return checkInt(BigInt(raw.v.$exactInt));
+      if (!/^-?\d+$/.test(raw.v.$exactInt)) throw new RancageFormatError('Konstanta PUSH tidak valid');
+      return checkInt(exactBigInt(raw.v.$exactInt));
     }
     throw new RancageFormatError('Konstanta PUSH tidak valid');
   }
@@ -329,6 +339,7 @@ function pyMod(a, b) {
   if (right === 0) throw new RancageExecutionError('Pembagian dengan nol');
   let result = left % right;
   if (result !== 0 && (result < 0) !== (right < 0)) result += right;
+  if (result === 0) result = 0; // Python normalises -0.0 % x to 0.0
   return new RancageFloat(result);
 }
 
@@ -418,6 +429,29 @@ function callIntrinsic(name, args, state, emit) {
   if (name === 'print') {
     emit(formatValue(args[0]));
     return null;
+  }
+  if (name === 'int') {
+    const value = args[0];
+    if (value === null) throw new RancageExecutionError('Null reference dereference');
+    if (isInt(value)) return value;
+    if (isFloat(value)) {
+      const truncated = Math.trunc(value.value);
+      if (!Number.isFinite(truncated)) throw new RancageExecutionError('Integer overflow on int() conversion');
+      const exact = BigInt(truncated);
+      if (exact < MIN_INT64 || exact > MAX_INT64) throw new RancageExecutionError('Integer overflow on int() conversion');
+      return exact;
+    }
+    if (typeof value === 'boolean') return value ? 1n : 0n;
+    if (typeof value === 'string') {
+      const text = value.trim();
+      if (!/^[+-]?\d+$/.test(text)) {
+        throw new RancageExecutionError(`Function int cannot parse '${value}' as a base-10 integer`);
+      }
+      const exact = exactBigInt(text);
+      if (exact < MIN_INT64 || exact > MAX_INT64) throw new RancageExecutionError('Integer overflow on int() conversion');
+      return exact;
+    }
+    throw new RancageExecutionError(`Fungsi int tidak mendukung tipe: ${describeType(value)}`);
   }
   if (name === 'str') {
     const value = args[0];
@@ -738,6 +772,9 @@ function categorizeError(error) {
   if (error instanceof RancageFormatError) return IR_FORMAT_ERROR;
   if (error instanceof RancageUserThrow) return UNCAUGHT_THROW;
   if (error instanceof RancageExecutionError) return error.category;
+  if (error instanceof RangeError && /invalid string length|string too long/i.test(error.message || '')) {
+    return RESOURCE_LIMIT;
+  }
   if (error instanceof WebAssembly.RuntimeError) {
     return /memory|size|limit/i.test(error.message || '') ? RESOURCE_LIMIT : RUNTIME_ERROR;
   }
@@ -752,6 +789,7 @@ function safeLimit(value, fallback, ceiling) {
 }
 
 function makeLimits(options) {
+  options = options || {};
   return {
     maxSteps: safeLimit(options.maxSteps, MAX_STEPS),
     maxDepth: safeLimit(options.maxDepth, MAX_DEPTH, MAX_DEPTH_CEILING),
@@ -846,17 +884,27 @@ function validateConstant(raw) {
       decodeTyped(raw);
       return;
     }
-    if (typeof raw.$exactInt === 'string') {
-      const exact = BigInt(raw.$exactInt);
+    const keys = Object.keys(raw);
+    if (keys.length === 1 && typeof raw.$exactInt === 'string') {
+      if (!/^-?\d+$/.test(raw.$exactInt)) failFormat('Konstanta PUSH tidak valid');
+      const exact = exactBigInt(raw.$exactInt);
       if (exact < MIN_INT64 || exact > MAX_INT64) failFormat(`Konstanta integer di luar batas 64-bit: ${exact}`);
       return;
     }
-    if (typeof raw.$float === 'number') {
+    if (keys.length === 1 && typeof raw.$float === 'number') {
       if (!Number.isFinite(raw.$float)) failFormat('Konstanta float harus finite');
       return;
     }
   }
   failFormat('Konstanta PUSH tidak valid');
+}
+
+function exactBigInt(text) {
+  try {
+    return BigInt(text);
+  } catch (error) {
+    failFormat('Konstanta PUSH tidak valid');
+  }
 }
 
 function validateRecords(rawRecords) {
@@ -879,7 +927,7 @@ function validateRecords(rawRecords) {
       seen.add(field.name);
       fieldNames.push(field.name);
     }
-    records.set(name, fieldNames);
+    records.set(name, { names: fieldNames, set: seen });
   }
   return records;
 }
@@ -893,7 +941,8 @@ function validateInstruction(instruction, codeLength, records, rawFunctions) {
     return;
   }
   if (op === 'SETUP_TRY' || op === 'BREAK' || op === 'CONTINUE') {
-    if (instruction.length !== 2 || !Number.isInteger(instruction[1]) || instruction[1] < 0) {
+    if (instruction.length !== 2 || !Number.isInteger(instruction[1])
+        || instruction[1] < 0 || instruction[1] > codeLength) {
       failFormat(`Operand ${op} tidak valid`);
     }
     return;
@@ -949,9 +998,9 @@ function validateInstruction(instruction, codeLength, records, rawFunctions) {
     if (!declared) failFormat(`Tipe record '${instruction[1]}' tidak ditemukan pada metadata records`);
     const fields = instruction[2];
     if (fields.some((field) => typeof field !== 'string')
-        || fields.length !== declared.length
+        || fields.length !== declared.names.length
         || new Set(fields).size !== fields.length
-        || !declared.every((name) => fields.includes(name))) {
+        || !fields.every((name) => declared.set.has(name))) {
       failFormat(`Field operand MAKE_RECORD tidak cocok dengan deklarasi record '${instruction[1]}'`);
     }
   }
@@ -987,16 +1036,33 @@ function validateIR(program) {
     }
     if (code.length > MAX_INSTRUCTIONS_PER_FN) failFormat(`Fungsi '${name}' memiliki terlalu banyak instruksi`);
     totalInstructions += code.length;
+    if (totalInstructions > MAX_TOTAL_INSTRUCTIONS) failFormat('Bytecode memiliki terlalu banyak instruksi');
     for (const instruction of code) validateInstruction(instruction, code.length, records, rawFunctions);
     functions.set(name, { params, code });
   }
-  if (totalInstructions > MAX_TOTAL_INSTRUCTIONS) failFormat('Bytecode memiliki terlalu banyak instruksi');
 
   return { functions, records, entry: program.entry };
 }
 
 // Exact-number parse: keeps int64 digits above 2^53 and float identity (3.0 is not 3).
+// Fail closed on runtimes whose JSON.parse reviver has no source text (before ES2025).
+let EXACT_PARSE_SUPPORTED;
+function exactParseSupported() {
+  if (EXACT_PARSE_SUPPORTED === undefined) {
+    let sawSource = false;
+    JSON.parse('[1.0]', (key, value, context) => {
+      if (context && typeof context.source === 'string') sawSource = true;
+      return value;
+    });
+    EXACT_PARSE_SUPPORTED = sawSource;
+  }
+  return EXACT_PARSE_SUPPORTED;
+}
+
 export function parseIRText(text) {
+  if (!exactParseSupported()) {
+    throw new RancageFormatError('Runtime ini tidak memberi sumber angka pada JSON.parse; butuh Node 22+ atau ES2025');
+  }
   return JSON.parse(text, (key, value, context) => {
     if (typeof value === 'number' && context && typeof context.source === 'string') {
       const source = context.source;

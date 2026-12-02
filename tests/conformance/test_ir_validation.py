@@ -127,9 +127,8 @@ def run_ir_text(text: str, timeout: int = RUN_TIMEOUT) -> dict:
             detail = (proc.stderr or proc.stdout or "no output").strip()
             return _error(f"unparseable runner output: {detail.splitlines()[-1] if detail else 'empty'}")
         result = _normalize(raw)
-        if proc.returncode != 0:
-            result["message"] = f"exit {proc.returncode}: {result['message']}"
-            result["category"] = "USAGE_ERROR"
+        # Input problems exit 2; the JSON category is authoritative, not the code.
+        result["exitStatus"] = proc.returncode
         return result
 
 

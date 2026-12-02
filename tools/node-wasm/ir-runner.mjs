@@ -1,12 +1,31 @@
 // Node CLI wrapper for the plain-IR path: no wasm, no Python, no network.
 // Prints one JSON object with the same field names as runner.mjs.
-import { readFileSync, statSync } from 'node:fs';
+import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { parseIRText, runIR, FILE_ERROR, IR_FORMAT_ERROR } from './core.mjs';
 
 const MAX_IR_BYTES = 16 * 1024 * 1024;
-const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true });
+// ignoreBOM keeps a leading U+FEFF in the text, so JSON.parse rejects it like Python does.
+const STRICT_UTF8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+// One open handle, fstat on it, bounded read: closes the stat-then-read race.
+function readCapped(filePath) {
+  const fd = openSync(filePath, 'r');
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile()) {
+      const error = new Error(`Bukan berkas biasa: ${filePath}`);
+      error.code = 'ENOTFILE';
+      throw error;
+    }
+    const buffer = Buffer.allocUnsafe(MAX_IR_BYTES + 1);
+    const read = readSync(fd, buffer, 0, MAX_IR_BYTES + 1, 0);
+    return { bytes: buffer.subarray(0, read), tooLarge: read > MAX_IR_BYTES };
+  } finally {
+    closeSync(fd);
+  }
+}
 
 export function runIRFile(filePath, options = {}) {
   const result = {
@@ -19,17 +38,13 @@ export function runIRFile(filePath, options = {}) {
 
   let bytes;
   try {
-    const stat = statSync(filePath);
-    if (!stat.isFile()) {
-      result.errorMessage = `Bukan berkas biasa: ${filePath}`;
-      return result;
-    }
-    if (stat.size > MAX_IR_BYTES) {
+    const read = readCapped(filePath);
+    if (read.tooLarge) {
       result.errorCategory = IR_FORMAT_ERROR;
-      result.errorMessage = `Berkas IR terlalu besar: ${stat.size} byte (maksimum ${MAX_IR_BYTES})`;
+      result.errorMessage = `Berkas IR melebihi batas ${MAX_IR_BYTES} byte`;
       return result;
     }
-    bytes = readFileSync(filePath);
+    bytes = read.bytes;
   } catch (error) {
     result.errorMessage = error.message;
     return result;
@@ -67,9 +82,9 @@ if (invokedDirectly) {
   } else {
     const result = runIRFile(irPath);
     console.log(JSON.stringify(result));
+    // Input problems are usage errors (2); program outcomes are not (0).
     const usageError =
-      result.errorCategory === FILE_ERROR ||
-      (result.errorCategory === IR_FORMAT_ERROR && String(result.errorMessage).startsWith('JSON tidak valid'));
+      result.errorCategory === FILE_ERROR || result.errorCategory === IR_FORMAT_ERROR;
     process.exitCode = usageError ? 2 : 0;
   }
 }
