@@ -5,7 +5,7 @@ from .ast import *
 
 VALID_PRIMITIVES = {"int", "float", "bool", "string", "void"}
 NUMERIC = {"int", "float"}
-INTRINSICS = {"print", "len", "push", "pop", "ord", "chr", "slice", "map_has", "map_remove"}
+INTRINSICS = {"print", "len", "push", "pop", "ord", "chr", "slice", "map_has", "map_remove", "str", "keys"}
 
 class RancageTypeError(Exception):
     def __init__(self, message: str, span: Span):
@@ -452,6 +452,22 @@ class TypeChecker:
                 if k_t != "string":
                     raise RancageTypeError(f"Argumen 2 'map_remove' harus bertipe string, bukan {k_t}", expr.span)
                 return "bool"
+            if expr.name == "str":
+                if len(expr.args) != 1:
+                    raise RancageTypeError(f"Fungsi 'str' membutuhkan 1 argumen, menerima {len(expr.args)}", expr.span)
+                arg_t = self._expr(expr.args[0], env, None, consts)
+                base_t = arg_t[:-1] if arg_t.endswith("?") else arg_t
+                if arg_t == "null" or base_t in ("int", "float", "bool", "string"):
+                    return "string"
+                raise RancageTypeError(f"Fungsi 'str' tidak mendukung argumen bertipe {arg_t}", expr.span)
+            if expr.name == "keys":
+                if len(expr.args) != 1:
+                    raise RancageTypeError(f"Fungsi 'keys' membutuhkan 1 argumen, menerima {len(expr.args)}", expr.span)
+                arg_t = self._expr(expr.args[0], env, None, consts)
+                base_t = arg_t[:-1] if arg_t.endswith("?") else arg_t
+                if base_t.startswith("map[string, ") and base_t.endswith("]"):
+                    return "list[string]"
+                raise RancageTypeError(f"Argumen 'keys' harus bertipe map, bukan {arg_t}", expr.span)
             sig = self.signatures.get(expr.name)
             if sig is None:
                 raise RancageTypeError(f"Fungsi '{expr.name}' tidak dikenal", expr.span)

@@ -94,6 +94,8 @@ INTRINSICS = {
     "slice": 3,
     "map_has": 2,
     "map_remove": 2,
+    "str": 1,
+    "keys": 1,
 }
 
 STAGE0_OPS = {
@@ -379,6 +381,28 @@ class VirtualMachine:
                 del target[key]
                 return True
             return False
+        if name == "str":
+            value = args[0]
+            if isinstance(value, str):
+                return value
+            if value is not None and not isinstance(value, (bool, int, float)):
+                raise RancageRuntimeError(f"Fungsi str tidak mendukung tipe: {type(value).__name__}")
+            text = self._format(value)
+            if len(text) > MAX_STRING_LENGTH:
+                raise RancageRuntimeError("Batas panjang string terlampaui")
+            self._charge_allocation(len(text))
+            return text
+        if name == "keys":
+            target = args[0]
+            if target is None:
+                raise RancageRuntimeError("Null reference dereference")
+            if type(target) is not dict or isinstance(target, RecordInstance):
+                raise RancageRuntimeError("Argumen 1 keys harus bertipe map")
+            count = len(target)
+            if count > MAX_COLLECTION_SIZE:
+                raise RancageRuntimeError("Batas kapasitas koleksi terlampaui")
+            self._charge_allocation(count + 1)
+            return list(target.keys())
         raise RancageRuntimeError(f"Intrinsic tidak dikenal: {name}")
 
     def _call(self, name: str, args: list, depth: int):

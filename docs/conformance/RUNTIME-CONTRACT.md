@@ -98,6 +98,8 @@ Result JSON fields: `status`, `stdout`, `exit_code`, `error_phase`, `error_categ
 | slice | 3 | any | Substring/sublist |
 | map_has | 2 | bool | Key exists |
 | map_remove | 2 | any | Remove key |
+| str | 1 | str | Text form of a scalar (int/float/bool/string/null); same formatting as `print` |
+| keys | 1 | list[str] | Map keys in insertion order; snapshot of the key list |
 
 ## 5. Runtime Value Semantics
 
@@ -128,6 +130,8 @@ Result JSON fields: `status`, `stdout`, `exit_code`, `error_phase`, `error_categ
 - Records: `Name {'field': value}`
 - Cycles: `<cycle>`
 - Max depth: 32
+- `str(x)` uses this same formatter, so `print(str(x))` and `print(x)` agree
+  for `int`, `float`, `bool`, `string`, and `null`
 
 ## 6. Resource Limits
 

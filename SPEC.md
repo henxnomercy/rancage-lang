@@ -111,8 +111,14 @@ Signatures are checked statically; arity mismatches are errors.
 | `slice(s, start, length)` | string, int, int -> string | Bounded substring copy |
 | `map_has(map, key)` | map, string -> bool | Key membership |
 | `map_remove(map, key)` | map, string -> bool | Removes a key, reports whether it existed |
+| `str(x)` | int/float/bool/string/null -> string | Text form of a scalar, using the same formatting as `print` |
+| `keys(map)` | map -> list[string] | Map keys in insertion order |
 
 Indexing works on strings, lists, and maps. Integer indices are bounds-checked (negative indices are rejected), and map lookup of a missing key is a runtime error distinct from a stored `null`.
+
+`str` returns the text form of a scalar value and uses exactly the formatting that `print` applies to the same value, so `print(str(x))` and `print(x)` agree. It accepts `int`, `float`, `bool`, `string`, and `null`; `null` becomes `"null"`, `true`/`false` become `"true"`/`"false"`, and a `string` is returned unchanged. Other types (lists, maps, records) are rejected by the type checker. `str` never performs host-locale or environment-dependent formatting.
+
+`keys` returns the map's keys as a `list[string]` in insertion order (the same order the map stores them). The returned list is a snapshot: later insertions or removals on the source map do not change it. A non-map argument is rejected by the type checker and by the VM.
 
 ### 3.6 Keyword presets
 
