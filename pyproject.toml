@@ -8,13 +8,7 @@ version = "0.2.0a1"
 description = "RANCAGE Universal Language reference compiler and bytecode VM"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "LicenseRef-RANCAGE-Proprietary"
-license-files = [
-  "LICENSE",
-  "licenses/CORE-PROPRIETARY.txt",
-  "licenses/SDK-MIT.txt",
-  "THIRD-PARTY-NOTICES.md",
-]
+license = { text = "LicenseRef-RANCAGE-Proprietary" }
 authors = [{ name = "henxnomercy" }]
 keywords = ["programming-language", "compiler", "virtual-machine", "bytecode"]
 classifiers = [

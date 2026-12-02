@@ -1,0 +1,127 @@
+{
+  "module": {
+    "prefix": "module",
+    "body": [
+      "module ${1:name};"
+    ],
+    "description": "Module declaration"
+  },
+  "fn": {
+    "prefix": "fn",
+    "body": [
+      "fn ${1:name}(${2:params}) -> ${3:int} {",
+      "\t${4:// body}",
+      "}"
+    ],
+    "description": "Function declaration"
+  },
+  "main": {
+    "prefix": "fn-main",
+    "body": [
+      "fn main() -> int {",
+      "\treturn 0;",
+      "}"
+    ],
+    "description": "Main entry point returning int"
+  },
+  "let": {
+    "prefix": "let",
+    "body": [
+      "let ${1:name} = ${2:value};"
+    ],
+    "description": "Let binding"
+  },
+  "if": {
+    "prefix": "if",
+    "body": [
+      "if ${1:condition} {",
+      "\t$2",
+      "} else {",
+      "\t$3",
+      "}"
+    ],
+    "description": "If/else block"
+  },
+  "while": {
+    "prefix": "while",
+    "body": [
+      "while (${1:condition}) {",
+      "\t$2",
+      "}"
+    ],
+    "description": "While loop"
+  },
+  "try": {
+    "prefix": "try",
+    "body": [
+      "try {",
+      "\t$1",
+      "} catch (${2:error}) {",
+      "\t$3",
+      "}"
+    ],
+    "description": "Try/catch block"
+  },
+  "record": {
+    "prefix": "record",
+    "body": [
+      "record ${1:name} {",
+      "\tfield: ${2:type};",
+      "}"
+    ],
+    "description": "Record declaration"
+  },
+  "print": {
+    "prefix": "print",
+    "body": [
+      "print(${1:value});"
+    ],
+    "description": "Print intrinsic"
+  },
+  "sunda_module": {
+    "prefix": "modul",
+    "body": [
+      "modul ${1:name};"
+    ],
+    "description": "Module declaration (Sunda)"
+  },
+  "sunda_fn": {
+    "prefix": "pungsi",
+    "body": [
+      "pungsi ${1:name}(${2:params}) -> ${3:int} {",
+      "\t${4:// body}",
+      "}"
+    ],
+    "description": "Function declaration (Sunda)"
+  },
+  "sunda_print": {
+    "prefix": "citak",
+    "body": [
+      "citak(${1:value});"
+    ],
+    "description": "Print intrinsic (Sunda)"
+  },
+  "rcg-manifest": {
+    "prefix": "rancage.toml",
+    "body": [
+      "# RANCAGE project manifest and sandbox policy",
+      "",
+      "[project]",
+      "name = \"${1:app}\"",
+      "version = \"${2:0.1.0}\"",
+      "entry = \"src/main.rcg\"",
+      "preset = \"${3|en,sunda|}\"",
+      "assets = []",
+      "",
+      "[sandbox]",
+      "max_steps = 100000",
+      "max_depth = 64",
+      "max_allocated_units = 16384",
+      "",
+      "[build]",
+      "target = \"${4|vm,wasm|}\"",
+      "out_dir = \"dist\""
+    ],
+    "description": "rancage.toml project manifest with sandbox policy"
+  }
+}

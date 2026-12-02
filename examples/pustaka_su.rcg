@@ -1,6 +1,6 @@
 // Pustaka Sunda: fungsi utilitas yang diimport
 // Dijalankan dengan: cage run --lang=su
-// (File ini diimport dari contoh_su_main.cage)
+// (File ini diimport dari contoh_import_su.rcg)
 
 modul pustaka_su;
 

@@ -37,7 +37,7 @@ New-Item -ItemType Directory -Force -Path $OneDirDist, $OneFileDist, $WorkRoot, 
 
 $EntryPoint = Join-Path $Root 'cage_entry.py'
 $SourcePath = Join-Path $Root 'src'
-$ExamplePath = Join-Path $Root 'examples\hello.cage'
+$ExamplePath = Join-Path $Root 'examples\hello.rcg'
 if (-not (Test-Path -LiteralPath $EntryPoint)) { throw "Entry point not found: $EntryPoint" }
 if (-not (Test-Path -LiteralPath $ExamplePath)) { throw "Smoke-test example not found: $ExamplePath" }
 

@@ -39,8 +39,8 @@ git diff --check
 git status --short
 .\run-tests.cmd
 .\cage.cmd --version
-.\cage.cmd check .\examples\hello.cage
-.\cage.cmd run .\examples\hello.cage
+.\cage.cmd check .\examples\hello.rcg
+.\cage.cmd run .\examples\hello.rcg
 ```
 
 To update the remote after a repository rename:

@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "record": "ServerConfig",
+  "source": "server_config.cage",
+  "fields": [
+    {
+      "name": "host",
+      "type": "string"
+    },
+    {
+      "name": "idPort",
+      "type": "int"
+    },
+    {
+      "name": "relayPort",
+      "type": "int"
+    },
+    {
+      "name": "key",
+      "type": "string"
+    },
+    {
+      "name": "autoApply",
+      "type": "bool"
+    }
+  ],
+  "rules": [
+    "host is non-empty",
+    "host is a bare host: no '://' substring, no spaces",
+    "idPort in 1..65535",
+    "relayPort in 1..65535",
+    "idPort != relayPort",
+    "key is empty, or even-length hex (0-9 a-f A-F)"
+  ]
+}

@@ -18,7 +18,7 @@
 
 RANCAGE is an independent general-purpose programming language project rooted in Sundanese identity. The name comes from **"rancagé"** — *cakap* (speech/word), *cekatan* (agile/quick), *kreatif*, and *kapabilitas* — and is built on three fundamental principles: **Lightweight**, **Safety**, and **Strong**. It is developed incrementally with attention to efficiency, security, expressive capability, semantic consistency, and implementation reliability.
 
-This repository contains the RANCAGE reference implementation: lexer, parser, AST, static type checker, RANCAGE-IR bytecode compiler, bounded virtual machine, CLI, examples, and tests. RANCAGE source files use the `.cage` extension and compile to `.rcb` bytecode executed by the reference VM.
+This repository contains the RANCAGE reference implementation: lexer, parser, AST, static type checker, RANCAGE-IR bytecode compiler, bounded virtual machine, CLI, examples, and tests. RANCAGE source files use the `.rcg` extension and compile to `.rcb` bytecode executed by the reference VM.
 
 > **Current reality:** the implemented target is the Python reference VM. RANCAGE does not yet produce native machine code, Android APK/AAB, iOS apps, or other production targets as shipped features.
 
@@ -75,7 +75,7 @@ The spirit of the name — *cakap* (eloquence), *cekatan* (agility), *kreatif*, 
 - **Version:** `RANCAGE 0.2.0a1` (development preview). `v0.1.0` is the frozen initial release.
 - **Implementation language:** Python 3.10+, standard library only.
 - **Compiler:** lexer, parser, AST builder, static type checker, RANCAGE-IR 0.2 bytecode compiler.
-- **VM:** bounded reference virtual machine executing `.rcb` JSON bytecode with step and allocation budgets.
+- **VM:** bounded reference virtual machine executing `.rcb` bytecode (RCB3 encrypted envelope, or legacy plain JSON) with step and allocation budgets.
 - **Targets (from `cage targets`):**
   - `rancage-vm` — implemented-experimental (reference bytecode VM)
   - `wasm` — implemented-experimental (.wasm emitter for numeric/bool/control-flow subset)
@@ -103,12 +103,25 @@ The spirit of the name — *cakap* (eloquence), *cekatan* (agility), *kreatif*, 
 
 RANCAGE includes an ASCII Sundanese keyword preset (`su`): `coba`/`tewak`/`balang` for error handling, `eureun`/`tuluy` for loop control, and `mawa` for import. Canonical tokens are verified by the lexer tests.
 
+## V1 Artifacts
+
+RANCAGE V1 uses five artifact types:
+
+| Artifact | Role |
+|---|---|
+| `.rcg` | Primary RANCAGE source file (English or ASCII Sundanese preset). |
+| `rancage.toml` | Project manifest and sandbox/build policy (`entry`, `preset`, `[sandbox]`, `[build]`). |
+| `.rcb` | RANCAGE-IR bytecode in encrypted RCB3 envelope (HMAC-SHA256 integrity) emitted by `rancage build --target rcb`/`all` and executed by the reference VM; legacy plain JSON still readable. V0 conformance fixtures live in `tests/conformance/fixtures/*.rcb`. |
+| `.wasm` | Experimental WebAssembly output emitted by `rancage build --target wasm`/`all`. |
+| `.cage` | V1 sandboxed executable capsule (`RCGCAGE1`) produced by `rancage pack`. Legacy UTF-8 `.cage` source files remain readable for backward compatibility. |
+
 ## Project Structure
 
 ```
 src/rancage/     # reference compiler, parser, type checker, VM, CLI, targets
-tests/           # unit and integration tests (unittest, stdlib only)
-examples/        # .cage example programs
+tests/           # unit, integration, and conformance tests (stdlib only)
+examples/        # .rcg example programs
+demo_sunda/      # sample project with rancage.toml and src/main.rcg
 assets/brand/rancage/  # brand assets (PNG, SVG principles, provenance)
 docs/            # architecture, audits, research, project docs
 licenses/        # CORE-PROPRIETARY, SDK-MIT
@@ -128,8 +141,8 @@ Windows source checkout:
 python --version
 .\cage.cmd --version
 .\run-tests.cmd
-.\cage.cmd check examples\hello.cage
-.\cage.cmd run examples\hello.cage
+.\cage.cmd check examples\hello.rcg
+.\cage.cmd run examples\hello.rcg
 ```
 
 Linux/macOS source checkout:
@@ -138,27 +151,42 @@ Linux/macOS source checkout:
 python --version
 PYTHONPATH=src python -m rancage --version
 PYTHONPATH=src python -m unittest discover -s tests -v
-PYTHONPATH=src python -m rancage run examples/hello.cage
+PYTHONPATH=src python -m rancage run examples/hello.rcg
 ```
+
+Project quickstart (any platform, from a `rancage.toml` project directory):
+
+```bash
+rancage init myapp          # creates rancage.toml + src/main.rcg
+rancage check .             # validate source and types
+rancage run .               # run the entry point (--target vm|wasm)
+rancage build . --target rcb  # emit dist/*.rcb
+rancage pack .              # emit a sandboxed RCGCAGE1 .cage capsule
+```
+
+`--target wasm`/`all` only accepts the numeric/bool/control-flow subset; a program
+that prints a string is rejected there, so use `rcb` unless you need wasm.
 
 ## CLI Usage
 
-Canonical extensions: `.cage` for source, `.rcb` for compiled bytecode. Primary command is `cage` (`cage.exe` on Windows); `rancage` remains an alias where `cage` is taken by another application. Old `.nova`, `.nvm`, and interim `.rcg` extensions are no longer accepted by source CLI commands.
+Canonical extensions: `.rcg` for source, `.rcb` for compiled bytecode, `.wasm` for the WebAssembly backend, and `.cage` for the `RCGCAGE1` sandboxed capsule. Primary command is `cage` (`cage.exe` on Windows); `rancage` remains an alias where `cage` is taken by another application.
 
 ```powershell
-.\cage.cmd check examples\hello.cage
-.\cage.cmd build examples\hello.cage -o build\hello.rcb
-.\cage.cmd run examples\hello.cage
+.\cage.cmd check examples\hello.rcg
+.\cage.cmd build examples\hello.rcg -o build\hello.rcb
+.\cage.cmd run examples\hello.rcg
 .\cage.cmd run build\hello.rcb
 .\cage.cmd targets
 ```
 
 ## Examples
 
-- `examples/hello.cage` — canonical hello program
-- `examples/test_wasm_su.cage` — Sundanese wasm-rejection regression
-- `examples/test_kontrol_su.cage` — Sundanese control-flow regression
-- `examples/test_batas_vm.cage` — VM step-budget regression
+- `examples/hello.rcg` — canonical hello program
+- `examples/test_wasm_su.rcg` — Sundanese wasm-rejection regression
+- `examples/test_kontrol_su.rcg` — Sundanese control-flow regression
+- `examples/test_batas_vm.rcg` — VM step-budget regression
+- `examples/contoh_import_en.rcg` / `examples/utils.rcg` — multi-file import example (imports the `utils` library)
+- `examples/contoh_import_su.rcg` / `examples/pustaka_su.rcg` — multi-file import example (Sunda preset)
 
 ## Testing and Verification
 
@@ -174,13 +202,13 @@ or on Linux/macOS:
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
 
-**Actual result:** `Ran 190 tests in < 1s — OK`.
+**Actual result:** `Ran 221 tests in < 3s - OK`.
 
 The Windows standalone workflow builds one-file and one-folder variants and runs executable smoke tests. `--version`, source validation/execution, bytecode build, and bytecode execution have been manually tested for the example programs on Windows without a separate Python installation.
 
 ## Security Notes
 
-RANCAGE `.rcb` bytecode is JSON-based and readable/editable. PyInstaller packaging (Windows standalone preview) is a deployment convenience, not obfuscation or tamper protection. Do not put API keys or secrets in RANCAGE client-side programs. The VM is not a hardened sandbox for hostile workloads — review [SECURITY.md](SECURITY.md). Third-party notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+RANCAGE `.rcb` bytecode uses the encrypted RCB3 envelope: random salt/nonce, keystream encryption, and an HMAC-SHA256 tag, so editing any byte causes the VM to reject the file. Legacy plain JSON `.rcb` is still accepted for compatibility. A client that runs the VM still holds the decryption key, so this is casual-inspection confidentiality plus tamper detection, not an absolute secret vault. PyInstaller packaging (Windows standalone preview) is a deployment convenience, not obfuscation or tamper protection. Do not put API keys or secrets in RANCAGE client-side programs. The VM is not a hardened sandbox for hostile workloads — review [SECURITY.md](SECURITY.md). Third-party notices are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Licensing
 
@@ -194,7 +222,7 @@ Public visibility on GitHub does not make RANCAGE Core open-source. GitHub's Ter
 
 `v0.1.0` remains the frozen initial release. `0.2.0-alpha.1` is an unreleased development preview focused on Windows standalone packaging. The language grammar and semantics are not intentionally changed in this preview.
 
-- **Implemented:** reference Python compiler and VM, `.cage`/`.rcb`, static type checking, collections, nullable types, error handling, imports, CLI, wasm emitter (experimental), Sundanese preset.
+- **Implemented:** reference Python compiler and VM, `.rcg`/`.rcb`/`.wasm`/`.cage` (RCGCAGE1), `rancage.toml` project manifests, static type checking, collections, nullable types, error handling, imports, CLI, wasm emitter (experimental), Sundanese preset.
 - **In development:** Windows standalone packaging pipeline (PyInstaller).
 - **Planned / Future goals:** native backend, Android, JVM, .NET, JavaScript, Lua/Luau, Kotlin, Swift, C ABI, embedded, and game-engine adapters — all listed as `planned` in `cage targets`; none are implemented or verified yet.
 

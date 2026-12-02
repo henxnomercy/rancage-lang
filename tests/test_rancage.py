@@ -31,6 +31,7 @@ from rancage.cli import main as cli_main
 from rancage.lexer import Lexer, RancageSyntaxError, KEYWORDS, RESERVED
 from rancage.parser import parse_source
 from rancage.typesys import RancageTypeError, check_types
+from rancage.rcb import RCBError, decode_ir, encode_ir, is_encrypted_rcb, write_rcb
 from rancage.vm import (
     RancageRuntimeError,
     VirtualMachine,
@@ -92,7 +93,10 @@ class RancageLanguageTests(unittest.TestCase):
         ir = compile_text('fn main() -> int { print("roundtrip"); return 0; }')
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "program.rcb"
-            path.write_text(json.dumps(ir), encoding="utf-8")
+            write_rcb(path, ir)
+            raw = path.read_bytes()
+            self.assertTrue(is_encrypted_rcb(raw))
+            self.assertNotIn(b"roundtrip", raw)
             out = []
             vm = VirtualMachine.from_file(path, output=out.append)
             self.assertEqual(vm.run(), 0)
@@ -2052,7 +2056,7 @@ class Stage1ModuleImportTests(unittest.TestCase):
         self.assertEqual(tokens[0].value, "import")
 
     def test_cli_en_import_example(self):
-        en_main = EXAMPLES_DIR / "contoh_import_en.cage"
+        en_main = EXAMPLES_DIR / "contoh_import_en.rcg"
         self.assertTrue(en_main.exists())
         run_out = io.StringIO()
         with contextlib.redirect_stdout(run_out):
@@ -2061,7 +2065,7 @@ class Stage1ModuleImportTests(unittest.TestCase):
         self.assertEqual(run_out.getvalue().splitlines(), ["42", "20", "10"])
 
     def test_cli_su_import_example(self):
-        su_main = EXAMPLES_DIR / "contoh_import_su.cage"
+        su_main = EXAMPLES_DIR / "contoh_import_su.rcg"
         self.assertTrue(su_main.exists())
         run_out = io.StringIO()
         with contextlib.redirect_stdout(run_out):
@@ -2722,18 +2726,18 @@ class Stage1SundaExampleTests(unittest.TestCase):
         return code, out
 
     def test_test_wasm_su_example(self):
-        code, out = self._run_example("test_wasm_su.cage")
+        code, out = self._run_example("test_wasm_su.rcg")
         self.assertEqual(code, 0)
         self.assertEqual(out, ["120"])
 
     def test_test_kontrol_su_example(self):
-        code, out = self._run_example("test_kontrol_su.cage")
+        code, out = self._run_example("test_kontrol_su.rcg")
         self.assertEqual(code, 0)
         self.assertEqual(out, ["10", "404", "40", "50", "100"])
 
     def test_test_batas_vm_example_respects_step_budget(self):
         from rancage.cli import compile_source
-        path = EXAMPLES_DIR / "test_batas_vm.cage"
+        path = EXAMPLES_DIR / "test_batas_vm.rcg"
         self.assertTrue(path.exists())
         with contextlib.redirect_stdout(io.StringIO()):
             ir = compile_source(path, lang="su")
@@ -2744,3 +2748,67 @@ class Stage1SundaExampleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RCBContainerSecurityTests(unittest.TestCase):
+    def _ir(self):
+        return compile_text('fn main() -> int { print("secret"); return 0; }')
+
+    def test_rcb3_is_encrypted_and_not_plaintext(self):
+        ir = self._ir()
+        data = encode_ir(ir)
+        self.assertTrue(is_encrypted_rcb(data))
+        self.assertNotIn(b'secret', data)
+        self.assertNotIn(b'RANCAGE-IR', data)
+
+    def test_rcb3_tampered_byte_rejected(self):
+        ir = self._ir()
+        data = bytearray(encode_ir(ir))
+        data[-1] ^= 0x01
+        with self.assertRaises(RCBError):
+            decode_ir(bytes(data))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "bad.rcb"
+            path.write_bytes(bytes(data))
+            with self.assertRaises(RancageRuntimeError):
+                VirtualMachine.from_file(path)
+
+    def test_rcb3_truncated_rejected(self):
+        ir = self._ir()
+        data = encode_ir(ir)[:-4]
+        with self.assertRaises(RCBError):
+            decode_ir(data)
+
+    def test_rcb3_wrong_key_rejected(self):
+        ir = self._ir()
+        data = encode_ir(ir, key=b'k1')
+        with self.assertRaises(RCBError):
+            decode_ir(data, key=b'k2')
+
+    def test_legacy_json_rcb_still_readable(self):
+        ir = self._ir()
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "legacy.rcb"
+            path.write_text(json.dumps(ir), encoding='utf-8')
+            out = []
+            code = VirtualMachine.from_file(path, output=out.append).run()
+            self.assertEqual(code, 0)
+            self.assertEqual(out, ['secret'])
+
+    def test_cli_build_produces_encrypted_rcb(self):
+        src = 'fn main() -> int { print("secret"); return 0; }'
+        with tempfile.TemporaryDirectory() as temp:
+            t = Path(temp)
+            sp = t / 'p.rcg'
+            op = t / 'p.rcb'
+            sp.write_text(src, encoding='utf-8')
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                rc = cli_main(['build', str(sp), '-o', str(op)])
+            self.assertEqual(rc, 0)
+            raw = op.read_bytes()
+            self.assertTrue(is_encrypted_rcb(raw))
+            self.assertNotIn(b'secret', raw)
+            with contextlib.redirect_stdout(io.StringIO()) as buf, contextlib.redirect_stderr(io.StringIO()):
+                rc2 = cli_main(['run', str(op)])
+            self.assertEqual(rc2, 0)
+            self.assertIn('secret', buf.getvalue())

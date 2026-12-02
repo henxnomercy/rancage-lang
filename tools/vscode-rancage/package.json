@@ -1,0 +1,66 @@
+{
+  "name": "rancage-lang",
+  "displayName": "RANCAGE Language Support",
+  "version": "0.2.1",
+  "description": "Syntax highlighting, language configuration, and snippets for RANCAGE source and artifact files (.rcg source, .rcb RANCAGE-IR bytecode, .cage capsule/legacy).",
+  "publisher": "rancage",
+  "icon": "icons/rancage-extension.png",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "rancage",
+        "aliases": [
+          "RANCAGE",
+          "rancage"
+        ],
+        "extensions": [
+          ".rcg",
+          ".cage"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icons/rancage-file-light.svg",
+          "dark": "./icons/rancage-file-dark.svg"
+        }
+      },
+      {
+        "id": "rancage-ir",
+        "aliases": [
+          "RANCAGE IR",
+          "rancage-ir"
+        ],
+        "extensions": [
+          ".rcb"
+        ],
+        "icon": {
+          "light": "./icons/rancage-file-light.svg",
+          "dark": "./icons/rancage-file-dark.svg"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "rancage",
+        "scopeName": "source.rancage",
+        "path": "./syntaxes/rancage.tmLanguage.json"
+      },
+      {
+        "language": "rancage-ir",
+        "scopeName": "source.rancage.ir",
+        "path": "./syntaxes/rancage-ir.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "rancage",
+        "path": "./snippets/rancage.code-snippets"
+      }
+    ]
+  }
+}

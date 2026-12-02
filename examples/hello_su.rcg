@@ -1,4 +1,4 @@
-// Jalankeun ku: cage run --lang=su examples/hello_su.cage
+// Jalankeun ku: cage run --lang=su examples/hello_su.rcg
 modul halo_sunda;
 
 wangun Titik {

@@ -7,19 +7,25 @@ All paths are relative to the repository root.
 
 | Category | Contents |
 |---|---|
-| `architecture/` | Milestone Stage 0 design documents (M0.2–M0.5). Describes lexer, parser, type system, compiler, and virtual machine implementation. |
+| `architecture/` | Stage 0 design documents (M0.2–M0.5) and the Stage 1 language-preset study. |
 | `audits/sh01/WP-A/` | Independent Stage 0 audit work package A: provenance, reconciliation, remediation, formalization, and closure reports. |
 | `internal/` | Operational guides (e.g., GitHub upload guide in Indonesian). |
 | `project/` | Build and packaging instructions (PyInstaller Windows), standalone usage, and the closed Stage 0 proposal. |
 | `releases/` | Release checklist for stable tagging. |
 | `research/` | Unapproved proposals, charters, decisions, and feasibility studies. These documents represent ideas under review and are not commitments. |
 
+## V1 Artifacts
+
+- [V1-ARTIFACTS.md](V1-ARTIFACTS.md) — Five-artifact architecture (`.rcg`, `rancage.toml`, `.rcb`, `.wasm`, `.cage`), `.rcb` locations, and CLI quickstart.
+
 ## Architecture (`architecture/`)
 
 - [M0.2-ARCHITECTURE.md](architecture/M0.2-ARCHITECTURE.md) — Lexer, parser, and AST.
 - [M0.3-ARCHITECTURE.md](architecture/M0.3-ARCHITECTURE.md) — Type system and checker.
-- [M0.4-ARCHITECTURE.md](architecture/M0.4-ARCHITECTURE.md) — Compiler and RANCAGE-IR 0.2.
-- [M0.5-ARCHITECTURE.md](architecture/M0.5-ARCHITECTURE.md) — Virtual machine and execution boundaries.
+- [M0.4-ARCHITECTURE.md](architecture/M0.4-ARCHITECTURE.md) — Virtual machine runtime execution.
+- [M0.5-ARCHITECTURE.md](architecture/M0.5-ARCHITECTURE.md) — M0.5 integration and Stage 0 baseline.
+- [STAGE1-AND-LANG-PRESET.md](architecture/STAGE1-AND-LANG-PRESET.md) — Stage 1 scope and ASCII Sundanese preset study.
+- [conformance/](conformance/) — V0 runtime contract and Python-VM reconciliation notes (V0 draft).
 
 ## Audits (`audits/sh01/WP-A/`)
 
@@ -59,28 +65,17 @@ All paths are relative to the repository root.
 - [RPR-R0-OWNER-DECISION-RECORD.md](research/rpr/decisions/RPR-R0-OWNER-DECISION-RECORD.md) — Owner decision record for RPR-R0.
 - [RPR-R0-EVIDENCE-COLLECTION-PLAN.md](research/rpr/evidence/RPR-R0-EVIDENCE-COLLECTION-PLAN.md) — RPR-R0 evidence collection plan (proposed, not authorized).
 
-## Lokal only — not distributed
+## Root-level documents
 
-The following files are operator-local working context and are excluded from this index and from version control:
+The following documents live at the repository root. `SPEC.md` is the normative language reference; the others provide status, policy, and entry points.
 
-- `.roo/`
-- `.roomodes`
-- `AGENTS.md`
-- `AI-HANDOFF.md`
-
-These files exist on disk but are ignored by `.gitignore` and are not part of the distributed repository.
-
-## Root-level normative documents
-
-The following documents live at the repository root and are the normative reference for the project:
-
-- [SPEC.md](../SPEC.md) — Grammar, types, semantics, RANCAGE-IR 0.2, VM boundaries.
-- [ROADMAP.md](../ROADMAP.md) — Approved milestones and priorities.
-- [PROJECT_STATUS.md](../PROJECT_STATUS.md) — Current status, baselines, and evidence.
+- [SPEC.md](../SPEC.md) — Normative grammar, types, semantics, RANCAGE-IR 0.2, and VM boundaries.
 - [CHANGELOG.md](../CHANGELOG.md) — Per-version change history.
 - [SECURITY.md](../SECURITY.md) — Threat model and reporting.
 - [CONTRIBUTING.md](../CONTRIBUTING.md) — Workflow and quality gates.
 - [DEPENDENCIES.md](../DEPENDENCIES.md) — Runtime and build dependencies.
 - [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md) — Third-party attributions.
-- [LICENSE](../LICENSE) — Project license.
-- [README.md](../README.md) — Repository entry point.
+- [LICENSE](../LICENSE) — Project license map.
+- [README.md](../README.md) — Repository entry point and current status summary.
+
+Approved milestones, baselines, and evidence were previously tracked in root-level `ROADMAP.md` and `PROJECT_STATUS.md`; those files are no longer part of the repository. Current status is reflected in `README.md`, `CHANGELOG.md`, `SPEC.md`, and the architecture documents.

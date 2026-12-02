@@ -1,4 +1,4 @@
-name: RANCAGE 0.1 CI
+name: RANCAGE CI
 
 on:
   push:
@@ -37,9 +37,9 @@ jobs:
       - name: Verify CLI
         run: |
           cage --version
-          cage check examples/hello.cage
-          cage run examples/hello.cage
-          cage check examples/functions.cage
-          cage run examples/functions.cage
-          cage check examples/control_flow.cage
-          cage run examples/control_flow.cage
+          cage check examples/hello.rcg
+          cage run examples/hello.rcg
+          cage check examples/functions.rcg
+          cage run examples/functions.rcg
+          cage check examples/control_flow.rcg
+          cage run examples/control_flow.rcg

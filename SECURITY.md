@@ -24,8 +24,8 @@ and assume the VM is an OS security boundary. Use OS/container isolation.
 
 ## Known limitations
 
-- No cryptographic signing or encryption of `.rcb` files.
-- No obfuscation or anti-tamper protection.
+- `.rcb` files use RCB3 encrypted container with HMAC-SHA256 integrity verification; tampered bytes are rejected. Legacy plain JSON `.rcb` is still readable for compatibility but not integrity-protected.
+- RCB3 provides tamper detection and encryption for `.rcb`, but not OS-level anti-tamper, key secrecy on compromised clients, or obfuscation guarantees.
 - No OS-level sandboxing, memory isolation, or formal verification.
 - No secure secret storage.
 - PyInstaller bundles can be inspected and unpacked.

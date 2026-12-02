@@ -1,0 +1,12 @@
+// Slice program for the HenWorks web integration (M5).
+// Pure, deterministic, no I/O except print. Index selects a greeting.
+fn greeting(index: int) -> string {
+    let names: list[string] = ["Wilujeng enjing", "Wilujeng siang", "Wilujeng sonten", "Wilujeng wengi"];
+    if (index < 0) { return names[0]; }
+    return names[index % 4];
+}
+
+fn main() -> int {
+    print(greeting(0));
+    return 0;
+}

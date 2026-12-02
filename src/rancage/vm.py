@@ -5,6 +5,8 @@ import math
 from pathlib import Path
 from typing import Any
 
+from .rcb import RCBError, decode_ir, is_encrypted_rcb
+
 
 class RancageRuntimeError(Exception):
     pass
@@ -152,9 +154,19 @@ class VirtualMachine:
     @classmethod
     def from_file(cls, path: str | Path, **kwargs) -> "VirtualMachine":
         try:
-            data = json.loads(Path(path).read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+            raw = Path(path).read_bytes()
+        except OSError as exc:
             raise RancageRuntimeError(f"Tidak bisa membaca bytecode: {exc}") from exc
+        if is_encrypted_rcb(raw):
+            try:
+                data = decode_ir(raw)
+            except RCBError as exc:
+                raise RancageRuntimeError(str(exc)) from exc
+        else:
+            try:
+                data = json.loads(raw.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise RancageRuntimeError(f"Tidak bisa membaca bytecode: {exc}") from exc
         return cls(data, **kwargs)
 
     def _validate(self) -> None:

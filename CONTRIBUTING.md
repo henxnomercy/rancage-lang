@@ -6,7 +6,7 @@ standalone packaging and publication hygiene.
 
 ## Before changing code
 
-- Read `AGENTS.md`, `PROJECT_STATUS.md`, `SPEC.md`, `SECURITY.md`, and `LICENSE`.
+- Read `SPEC.md`, `README.md`, `SECURITY.md`, and `LICENSE`.
 - Open an issue or create a clearly scoped task.
 - Work on a feature branch; do not commit directly to `main` for code changes.
 - Do not submit code copied from third-party projects unless its license and
@@ -22,8 +22,8 @@ On Windows:
 
 ```powershell
 .\run-tests.cmd
-.\cage.cmd check examples\hello.cage
-.\cage.cmd run examples\hello.cage
+.\cage.cmd check examples\hello.rcg
+.\cage.cmd run examples\hello.rcg
 ```
 
 On Linux/macOS:
@@ -31,8 +31,8 @@ On Linux/macOS:
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -v
 PYTHONPATH=src python -m rancage --version
-PYTHONPATH=src python -m rancage check examples/hello.cage
-PYTHONPATH=src python -m rancage run examples/hello.cage
+PYTHONPATH=src python -m rancage check examples/hello.rcg
+PYTHONPATH=src python -m rancage run examples/hello.rcg
 ```
 
 All tests must pass. Do not delete or weaken tests to make a change appear

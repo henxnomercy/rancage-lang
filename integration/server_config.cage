@@ -1,0 +1,98 @@
+// server_config.cage — authoritative RancageDesk server-config contract.
+// Emitted to schema/vectors by tools/integration/emit_contract.py.
+// Rule set mirrors rancage_server_model.dart start()/applyConfig() behaviour.
+
+record ServerConfig {
+    host: string;
+    idPort: int;
+    relayPort: int;
+    key: string;
+    autoApply: bool;
+}
+
+fn is_hex_char(c: string) -> bool {
+    let n: int = ord(c);
+    if (n >= 48 && n <= 57) {
+        return true;
+    }
+    if (n >= 97 && n <= 102) {
+        return true;
+    }
+    if (n >= 65 && n <= 70) {
+        return true;
+    }
+    return false;
+}
+
+fn is_scheme_prefixed(s: string) -> bool {
+    let i: int = 0;
+    while (i + 3 <= len(s)) {
+        if (slice(s, i, 3) == "://") {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn has_space(s: string) -> bool {
+    let i: int = 0;
+    while (i < len(s)) {
+        if (ord(s[i]) == 32) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn hex_is_valid(key: string) -> bool {
+    if (len(key) == 0) {
+        return true;
+    }
+    if (len(key) % 2 != 0) {
+        return false;
+    }
+    let i: int = 0;
+    while (i < len(key)) {
+        if (!is_hex_char(key[i])) {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
+}
+
+fn validate(cfg: ServerConfig) -> list[string] {
+    let errors: list[string] = [];
+    if (len(cfg.host) == 0) {
+        push(errors, "host must not be empty");
+    } else {
+        if (is_scheme_prefixed(cfg.host)) {
+            push(errors, "host must be a bare host, not a URL with a scheme");
+        }
+        if (has_space(cfg.host)) {
+            push(errors, "host must not contain spaces");
+        }
+    }
+    if (cfg.idPort < 1 || cfg.idPort > 65535) {
+        push(errors, "idPort must be in 1..65535");
+    }
+    if (cfg.relayPort < 1 || cfg.relayPort > 65535) {
+        push(errors, "relayPort must be in 1..65535");
+    }
+    if (cfg.idPort == cfg.relayPort) {
+        push(errors, "idPort and relayPort must differ");
+    }
+    if (!hex_is_valid(cfg.key)) {
+        push(errors, "key must be empty or an even-length hex string");
+    }
+    // ponytail: autoApply is statically typed bool, so no runtime rule is needed.
+    return errors;
+}
+
+// Inert entry so the file is a valid standalone program for `cage check`/`build`.
+// Importers skip `main` (resolver drops imported entry), so it stays a library too.
+fn main() -> int {
+    return 0;
+}

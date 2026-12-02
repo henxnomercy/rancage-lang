@@ -1,187 +1,226 @@
-# RANCAGE Founding Specification
+# RANCAGE Specification
 
-**Document status:** adopted project baseline  
-**Language version:** 0.1  
-**Specification revision:** 2026-11-11  
-**Working name:** RANCAGE (name is provisional and has not been trademark-cleared)
+**Document status:** normative baseline for the current implementation  
+**Implementation version:** 0.2.0a1 (development preview); `v0.1.0` remains the frozen initial release  
+**Specification revision:** 2026-11-28  
+**Reference IR version:** 0.2 (0.1 remains readable by the reference VM)  
+**Working name:** RANCAGE (provisional; not trademark-cleared)
 
-## 1. Mission
+This document describes what the repository actually implements. The executable pipeline in `src/rancage/` is authoritative when this text and the code disagree; such a disagreement is a documentation defect. Unimplemented goals are labelled as such and are not normative behavior.
 
-RANCAGE is intended to be a general-purpose, portable programming language with one source language and a hybrid compilation architecture. The project aims to support desktop, mobile, web, server, game-engine, embedded, industrial, and future computing environments through interchangeable backends and host integrations.
+## 1. Mission and design principles
 
-"Universal" is a design goal, not a claim that one executable can run unchanged on every device. Platform-specific APIs, SDKs, permissions, application packaging, CPU architectures, and runtime constraints still apply.
+RANCAGE is a general-purpose programming language with one source language and a hybrid compilation architecture: a platform-neutral intermediate representation (IR) with interchangeable backends. The intended reach includes desktop, mobile, web, server, game engines, embedded devices, and future environments, delivered incrementally through separate backends and host integrations.
 
-## 2. Adopted founding decisions
+"Universal" is a design goal, not a claim that one artifact runs unchanged everywhere. Platform APIs, permissions, packaging, and CPU architectures still apply.
+
+The project is guided by three principles: **Lightweight** (small footprint, minimal dependencies), **Safety** (static checks, predictable behavior, resource limits), and **Strong** (expressiveness, consistent semantics, reliable tooling). None may be traded away to satisfy the others.
+
+## 2. Founding decisions
 
 | Decision | Adopted value | Consequence |
 |---|---|---|
-| Compiler architecture | Hybrid | Platform-neutral RANCAGE IR plus native, VM, WebAssembly, and transpiler backends over time |
-| Security ambition | Maximum | Defense in depth; security review and threat modelling are required for each release |
-| Development priority | Universal by design | Stable language core and extensible target interface; implementation delivered incrementally |
-| Ownership | Hybrid | Proposed proprietary compiler/runtime core with an open SDK and extension interface |
+| Compiler architecture | Hybrid | Neutral IR plus VM, WebAssembly, and planned native/transpiler backends |
+| Security ambition | Maximum | Defense in depth; review and threat modelling per release |
+| Development priority | Universal by design | Stable language core, extensible target interface, incremental delivery |
+| Ownership | Hybrid | Proprietary compiler/runtime core with an open SDK and extension interface |
 
-The hybrid ownership model is a project policy proposal. The final copyright owner, commercial terms, contributor agreement, and exact open-source license must be confirmed by the project owner before public distribution.
+The ownership model is a project policy proposal. Final copyright ownership, commercial terms, contributor agreements, and exact licensing require owner confirmation before public distribution.
 
-## 3. Language design
+## 3. Language definition
 
 ### 3.1 Source files
 
-- Source extension: `.cage`
-- Text encoding: UTF-8
-- Case-sensitive identifiers
-- Line comments: `// ...`
-- Block comments: `/* ... */`
-- Statements end with `;`
-- Blocks use `{` and `}`
+- Extension: `.rcg` (UTF-8); legacy `.cage` source is still accepted. Compiled bytecode: `.rcb`.
+- Case-sensitive identifiers; line comments `// ...`; block comments `/* ... */`.
+- Statements end with `;`; blocks use `{ ... }`.
+- Top-level declarations are limited to `module`, `import`, `record`, and `fn`.
+- A library file (imports/records/functions) is valid on its own; `main` is required only of the entry program.
 
-### 3.2 Primitive types
+### 3.2 Types
 
 | Type | Meaning |
 |---|---|
-| `int` | Integer |
-| `float` | Floating-point number |
-| `bool` | `true` or `false` |
-| `string` | UTF-8 text |
-| `void` | No return value |
+| `int` | Signed 64-bit integer |
+| `float` | Finite IEEE 754 double |
+| `bool` | `true` / `false` |
+| `string` | Immutable Unicode scalar sequence |
+| `void` | No value |
+| `T?` | Nullable `T` (`null` allowed; `void?` invalid) |
+| `list[T]` | Homogeneous sequence |
+| `map[string, V]` | String-keyed map |
+| Record name | Nominal product type declared with `record` |
 
-RANCAGE 0.1 uses static type checking. There is no implicit conversion between `int` and `float` in this release. The `+` operator also concatenates two strings.
+`int`/`float` do not implicitly convert. Boolean values are not integers. `+` concatenates two strings. Map keys are restricted to `string`. Type nesting is bounded (parser depth limit 64).
 
-### 3.3 Grammar sketch (0.1 subset)
+### 3.3 Grammar (implemented subset)
 
 ```ebnf
-program       = ["module" IDENT ";"] , function , { function } ;
-function      = "fn" , IDENT , "(" , [parameters] , ")" , "->" , type , block ;
-parameters    = parameter , { "," , parameter } ;
-parameter     = IDENT , ":" , type ;
-type          = "int" | "float" | "bool" | "string" | "void" ;
-block         = "{" , { statement } , "}" ;
-statement     = let | const | assignment | return | if | while | expression , ";" ;
-let           = "let" , IDENT , [":" , type] , "=" , expression , ";" ;
-const         = "const" , IDENT , [":" , type] , "=" , expression , ";" ;
-assignment    = IDENT , "=" , expression , ";" ;
-return        = "return" , [expression] , ";" ;
-if            = "if" , "(" , expression , ")" , block , ["else" , block] ;
-while         = "while" , "(" , expression , ")" , block ;
+program     = ["module" IDENT ";"] , { import | record_decl | function } ;
+import      = "import" STRING ";" ;
+record_decl = "record" IDENT "{" , { IDENT ":" type ";" } , "}" ;
+function    = "fn" IDENT "(" [ parameters ] ")" "->" type block ;
+parameters  = parameter , { "," , parameter } ;
+parameter   = IDENT ":" type ;
+type        = "int" | "float" | "bool" | "string" | "void"
+            | type "?" | "list[" type "]" | "map[string, " type "]" | IDENT ;
+block       = "{" , { statement } , "}" ;
+statement   = let | const | assignment | return | if | while | for
+            | break | continue | try_catch | throw | expression , ";" ;
+let         = "let" IDENT [ ":" type ] "=" expression ";" ;
+const       = "const" IDENT [ ":" type ] "=" expression ";" ;
+assignment  = lvalue "=" expression ";" ;
+lvalue      = IDENT | lvalue "." IDENT | lvalue "[" expression "]" ;
+return      = "return" [ expression ] ";" ;
+if          = "if" "(" expression ")" block [ "else" block ] ;
+while       = "while" "(" expression ")" block ;
+for         = "for" "(" [ init ] ";" [ expression ] ";" [ step ] ")" block ;
+break       = "break" ";" ;
+continue    = "continue" ";" ;
+try_catch   = "try" block "catch" "(" IDENT [ ":" type ] ")" block ;
+throw       = "throw" expression ";" ;
+expression  = literal | IDENT | call | record_init | list | map
+            | expression "." IDENT | expression "[" expression "]"
+            | unary expression | expression binary expression ;
 ```
 
-The executable parser in this repository is authoritative for the implemented 0.1 subset. The grammar sketch is explanatory, not a complete formal grammar.
+This sketch is explanatory; the recursive-descent parser with Pratt expression parsing in [`src/rancage/parser.py`](src/rancage/parser.py) is authoritative. Expressions support literals, names, calls, list/map/record literals, field access, indexing, unary `!`/`-`, and postfix chains.
 
-### 3.4 Functions and entry point
+Operator precedence, high to low: unary `! -`; `* / %`; `+ -`; `< <= > >=`; `== !=`; `&&`; `||`. Boolean operators evaluate both operands; no short-circuit evaluation is guaranteed. Loops honor `break` and `continue`, including from inside `try` blocks.
 
-- Functions are declared with `fn name(parameters) -> type { ... }`.
-- All functions are module-level in 0.1.
-- A program must define `fn main() -> int` or `fn main() -> void`.
-- Non-void functions must statically return a value on every recognized path. A final `if/else` whose two branches return is recognized; loops are not assumed to execute.
-- `print(value);` is the only built-in function in 0.1.
-- Function-local names cannot be redeclared in nested blocks in 0.1.
+### 3.4 Functions, entry point, and names
 
-### 3.5 Operators
+- Functions are module-level only. `main()` must take no parameters and return `int` or `void`.
+- Non-void functions must return on every recognized path (explicit `return`/`throw`, or both branches of a final `if/else`, or both halves of a final `try/catch`). Loops are not assumed to run.
+- Function names may not collide with intrinsics; record names may not collide with primitives; duplicate fields, parameters, and local declarations are rejected.
+- `const` bindings, their fields, and their indexed elements are immutable; the type checker rejects mutating intrinsics on them.
+- Imports are resolved at compile time by merging declarations, with a depth limit of 16 and cyclic-import rejection.
 
-Precedence, high to low:
+### 3.5 Built-in operations
 
-1. Unary `!` and `-`
-2. `*`, `/`, `%`
-3. `+`, `-`
-4. `<`, `<=`, `>`, `>=`
-5. `==`, `!=`
-6. `&&`
-7. `||`
+Signatures are checked statically; arity mismatches are errors.
 
-Boolean operators in 0.1 evaluate both operands; short-circuit semantics are reserved for a future language revision unless explicitly standardized earlier.
+| Intrinsic | Signature | Behavior |
+|---|---|---|
+| `print(x)` | any -> void | Emits a formatted value to the host output callback |
+| `len(x)` | string/list/map -> int | Length/count |
+| `push(list, value)` | list, T -> void | Appends; enforces collection size limit |
+| `pop(list)` | list -> T | Removes and returns the last element |
+| `ord(s)` | string -> int | Code point of a one-character string |
+| `chr(n)` | int -> string | Character for a valid Unicode code point |
+| `slice(s, start, length)` | string, int, int -> string | Bounded substring copy |
+| `map_has(map, key)` | map, string -> bool | Key membership |
+| `map_remove(map, key)` | map, string -> bool | Removes a key, reports whether it existed |
+
+Indexing works on strings, lists, and maps. Integer indices are bounds-checked (negative indices are rejected), and map lookup of a missing key is a runtime error distinct from a stored `null`.
+
+### 3.6 Keyword presets
+
+The canonical keyword set is English. An ASCII Sundanese preset (`--lang su`) maps `modul`, `mawa`, `pungsi`, `pasang`, `tetep`, `balik`, `lamun`, `lain`, `salila`, `pikeun`, `wangun`, `coba`, `tewak`, `balang`, `eureun`, `tuluy`, plus `bener`, `salah`, `kosong`, and `citak` (print) onto canonical tokens. Both presets compile to the same IR.
 
 ## 4. Compiler architecture
 
-```text
-.cage source
-    -> Lexer
-    -> Parser / AST
-    -> Static type checker
-    -> RANCAGE IR
-    -> Selected backend
-    -> target artifact + metadata
+```
+.rcg source
+  -> Lexer -> Parser / AST -> Imports resolved -> Static type checker
+  -> RANCAGE-IR 0.2 -> selected backend -> artifact + metadata
 ```
 
-The RANCAGE IR is the stable semantic boundary between the language frontend and platform backends. Backends must document unsupported features and target-specific behavior. A backend must not silently change language semantics.
+The IR is the semantic boundary between the frontend and backends. Backends must document unsupported features and must not silently change language semantics.
 
-### 4.1 RANCAGE IR 0.1
+### 4.1 RANCAGE-IR 0.2
 
-The first implementation serializes a stack-based instruction representation as JSON with the header:
+IR is serialized as JSON in-memory. File container `.rcb` uses encrypted RCB3 envelope (HMAC-SHA256 integrity + keystream encryption, stdlib-only); legacy plain JSON `.rcb` (IR 0.1/0.2) remains readable for backward compatibility. Header:
 
 ```json
 {
   "format": "RANCAGE-IR",
-  "version": "0.1",
-  "module": "hello",
+  "version": "0.2",
+  "module": "main",
   "entry": "main",
+  "records": {},
   "functions": {}
 }
 ```
 
-The `.rcb` extension identifies this reference bytecode container. It is a development format, not yet a stable cross-version ABI or a hardened binary format.
+Each function declares `params`, `param_types`, `return_type`, and a flat list of stack instructions. `records` maps names to ordered `fields` with names and types. Instructions are arrays whose first element is an opcode. The VM validates header, opcode allowlist, operand arity, jump targets, call arities, record schemas, field permutations, and constant bounds before executing any instruction.
 
-### 4.2 Backend roadmap and status
+IR 0.1 is accepted for backward compatibility; 0.2 adds records, collections, nullable types, and error handling. `version` is independent of the package version. `.rcb` RCB3 is an integrity-protected, encrypted development container; tampered bytes are rejected before execution. It is not a stable cross-version ABI or a hardened secret vault (a client with runtime access can still inspect the executing process).
 
-| Backend / integration | Intended targets | Status in 0.1 |
+### 4.2 Backend status
+
+Statuses below match `cage targets`. A planned target is not supported.
+
+| Backend | Intended targets | Status |
 |---|---|---|
-| RANCAGE reference VM | Development, tests, portable bytecode execution | Implemented, experimental |
-| Native | x86-64, ARM64, RISC-V; Windows, Linux, macOS | Planned |
-| WebAssembly | Browser and WASI-style server environments | Planned |
-| Managed | JVM and .NET environments | Planned |
-| Transpiler | JavaScript, TypeScript, Lua/Luau, C, Kotlin, Swift | Planned |
-| Embedded | ESP32, ARM MCUs, RISC-V MCUs | Planned |
-| Engine adapters | Roblox, Unity, Unreal, Godot, other engines | Planned; each engine has its own integration constraints |
+| `rancage-vm` | Development, tests, portable bytecode | Implemented, experimental |
+| `wasm` | Browser / WASI-style server | Implemented, experimental; numeric/bool/control-flow subset only |
+| `native` | x86-64, ARM64, RISC-V | Planned |
+| `dotnet`, `jvm` | Managed environments | Planned |
+| `javascript`, `lua`, `kotlin`, `swift`, `c` | Transpiler / interop targets | Planned |
+| `engines`, `embedded` | Game engines, microcontrollers | Planned |
 
-A platform appears in the roadmap only as an intended target. It is not supported until a backend/adapter exists and passes conformance tests on that platform.
+The WebAssembly emitter supports `int` (i64), `float` (f64), `bool` (i32), functions, `if/else`, `while`, `for`, `return`, arithmetic, comparisons, boolean operators, and `print` through host imports. Collections, records, strings, indexing, `try/catch`, and loop-control opcodes are explicitly rejected. Its existence does not establish mature cross-platform support.
 
-## 5. Runtime and standard library policy
+## 5. Reference runtime
 
-RANCAGE 0.1 includes only `print`. It intentionally has no filesystem, network, process, reflection, dynamic library loading, or native FFI operations. This keeps the initial VM small and limits accidental host access.
+### 5.1 Value model
 
-Future standard-library capabilities will be capability-oriented: an application receives only the host APIs and permissions it needs. Platform integrations must document permissions, data access, and failure modes.
+Host values are used under strict validation: Python `int` bounded to signed 64-bit, finite Python `float`, Python `bool`, Unicode `str`, `None` for null, `list` for `list[T]`, `dict` for `map[string, V]`, and a dedicated `RecordInstance` for nominal records (preventing confusion with maps and host-object injection).
+
+### 5.2 Bounded execution
+
+| Limit | Value |
+|---|---|
+| Instruction steps | 1,000,000 (CLI `--max-steps` override) |
+| Call depth | 128 |
+| Collection size | 100,000 elements/entries |
+| String length | 1,000,000 |
+| Allocated units | 2,000,000 |
+| Functions / record types | 10,000 each |
+| Instructions per function | 1,000,000 |
+| Value formatting depth | 32 (cycle-safe formatting) |
+
+Limits are enforced by the VM, including allocation accounting for collection and string creation. Exceeding a limit raises a runtime error rather than continuing execution.
+
+### 5.3 Standard library policy
+
+The current standard library is the intrinsic set in §3.5 only. There is no filesystem, network, process, reflection, dynamic library, or native FFI operation. Future capabilities will be capability-oriented: programs receive only the host APIs and permissions they need, with documented failure modes.
 
 ## 6. Security model
 
-### 6.1 Threat model
+RANCAGE aims to reduce unauthorized modification, casual source recovery, and tampering. It does not promise that client-side software cannot be reverse engineered by an analyst controlling the device.
 
-RANCAGE aims to reduce unauthorized modification, casual source recovery, and tampering. It does not promise that distributed client-side software is impossible to reverse engineer. A determined analyst controlling a device can inspect memory, observe behavior, patch binaries, or emulate execution.
+Implemented controls:
 
-### 6.2 Planned controls
-
-- Secure build pipeline and reproducible-build checks where feasible.
-- Bytecode/container validation and strict resource limits.
-- Optional obfuscation and control-flow transformations, separately versioned and tested.
-- Integrity checks and platform-specific anti-tamper signals, treated as deterrence rather than proof.
-- Dependency pinning, SBOM, vulnerability reporting, and signed release artifacts.
-- Secret management guidance: do not embed private keys, API secrets, or authoritative business logic in distributed client apps.
-- Server-side execution for logic that must remain confidential or authoritative.
-
-### 6.3 Implemented controls in 0.1
-
-- No use of Python `eval`, `exec`, pickle, or dynamic imports in the VM.
-- JSON bytecode header and instruction allowlist validation.
-- Instruction budget and call-depth limit.
+- No `eval`, `exec`, `pickle`, or dynamic imports in the VM.
+- Pre-execution validation of IR structure, opcodes, arities, targets, schemas, and constants.
+- Static type checking before code generation.
+- Instruction, call-depth, allocation, collection, and string budgets.
 - No host filesystem, network, process, or native-call opcodes.
-- Static type checks before compilation.
+- Dedicated record objects to avoid host attribute injection.
 
-These controls are suitable for a learning/reference prototype, not a security certification. The JSON bytecode is inspectable and can be modified; no obfuscator, cryptographic protection, sandbox certification, or anti-tamper system is implemented in 0.1.
+These controls suit a learning/reference implementation, not a security certification. `.rcb` is readable and editable; no obfuscation, cryptography, sandbox certification, or anti-tamper system exists.
+
+Planned controls (not implemented): reproducible-build checks, optional separately versioned obfuscation, integrity and anti-tamper signals, SBOM, signed artifacts, and vulnerability reporting.
+
+Secret management guidance: do not embed private keys or authoritative business logic in distributed client programs; keep confidential logic server-side.
 
 ## 7. Compatibility and conformance
 
-Each language release must include:
-
-- Lexer and parser tests.
-- Type-checking positive and negative tests.
-- VM and backend conformance tests.
-- Golden output tests for examples.
-- Explicit feature/version declarations per backend.
-- Backward-compatibility policy for the source language and IR.
+- `v0.1.0` is frozen. Changes to its semantics or to the IR schema require a separately reviewed, versioned proposal and owner approval.
+- The reference VM accepts IR versions 0.1 and 0.2; other versions are rejected.
+- Each release must include lexer/parser tests, positive and negative type tests, VM/backend conformance tests, example output tests, per-backend feature declarations, and a backward-compatibility statement.
+- Current verification: 188 unit and integration tests under `tests/`, run with `PYTHONPATH=src python -m unittest discover -s tests -v` (or `run-tests.cmd` on Windows).
 
 ## 8. Versioning
 
-- `0.x`: pre-stable; syntax and IR may change.
-- `1.0`: requires a published language specification, stable core semantics, conformance suite, backend support policy, and documented compatibility commitments.
-- IR format versioning is independent from the language package version.
+- `0.x`: pre-stable; syntax and IR may change between releases.
+- `1.0`: requires a published specification, stable core semantics, a conformance suite, a backend support policy, and documented compatibility commitments.
+- Implementation version, language version, and IR version are numbered independently.
 
 ## 9. Current implementation boundary
 
-This repository implements a real reference compiler pipeline and VM for the subset above. It does not yet generate `.exe`, APK/AAB, iOS applications, WebAssembly, native machine code, Roblox scripts, or engine projects. Those require additional backends and platform integration work.
+The repository implements a Python 3.10+ standard-library reference compiler, IR, bounded VM, CLI, REPL, experimental WebAssembly emitter, and Windows standalone packaging scripts. Python remains the canonical implementation language; the compiler and reference runtime depend on it.
+
+Not claimed: self-hosting, native machine-code output, Android APK/AAB, iOS applications, production-grade WebAssembly, Roblox Luau, engine projects, or a hardened sandbox. Planned backends are roadmap items until their own conformance tests pass.

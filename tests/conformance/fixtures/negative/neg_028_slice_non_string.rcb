@@ -1,0 +1,30 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "PUSH",
+          123
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "CALL",
+          "slice",
+          3
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

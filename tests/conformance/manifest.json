@@ -1,0 +1,480 @@
+{
+  "error_categories": [
+    "OK",
+    "IR_FORMAT_ERROR",
+    "RUNTIME_ERROR",
+    "RESOURCE_LIMIT",
+    "UNCAUGHT_THROW"
+  ],
+  "error_phases": [
+    "load",
+    "validate",
+    "execute"
+  ],
+  "cases": [
+    {
+      "id": "pos_001_stack_basic",
+      "fixture": "positive/pos_001_stack_basic.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_002_arith",
+      "fixture": "positive/pos_002_arith.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_003_div_float",
+      "fixture": "positive/pos_003_div_float.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "3.5\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_004_comparison",
+      "fixture": "positive/pos_004_comparison.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "false\ntrue\nfalse\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_005_logic",
+      "fixture": "positive/pos_005_logic.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "true\ntrue\nfalse\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_006_neg",
+      "fixture": "positive/pos_006_neg.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_007_control_flow",
+      "fixture": "positive/pos_007_control_flow.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "10\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_008_function_call",
+      "fixture": "positive/pos_008_function_call.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "1\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_009_recursion",
+      "fixture": "positive/pos_009_recursion.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "120\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_010_make_list",
+      "fixture": "positive/pos_010_make_list.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "[1, 2, 3]\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_011_list_set",
+      "fixture": "positive/pos_011_list_set.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "[10, 20]\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_012_make_map",
+      "fixture": "positive/pos_012_make_map.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "{'k1': 1, 'k2': 2}\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_013_record",
+      "fixture": "positive/pos_013_record.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "10\n20\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_014_string_get",
+      "fixture": "positive/pos_014_string_get.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "e\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_015_intrinsic_len",
+      "fixture": "positive/pos_015_intrinsic_len.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "5\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_016_intrinsic_push_pop",
+      "fixture": "positive/pos_016_intrinsic_push_pop.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "2\n2\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_017_intrinsic_ord_chr",
+      "fixture": "positive/pos_017_intrinsic_ord_chr.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "A\n97\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_018_intrinsic_slice",
+      "fixture": "positive/pos_018_intrinsic_slice.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "ell\n42\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_019_intrinsic_map_has_remove",
+      "fixture": "positive/pos_019_intrinsic_map_has_remove.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "true\nfalse\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_020_try_success",
+      "fixture": "positive/pos_020_try_success.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_021_throw_catch",
+      "fixture": "positive/pos_021_throw_catch.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "caught\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_022_break",
+      "fixture": "positive/pos_022_break.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "3\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_023_continue",
+      "fixture": "positive/pos_023_continue.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "9\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_024_null",
+      "fixture": "positive/pos_024_null.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_025_format_nested",
+      "fixture": "positive/pos_025_format_nested.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "Point {'x': 10, 'y': 20}\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_026_format_record",
+      "fixture": "positive/pos_026_format_record.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "Point {'x': 10, 'y': 20}\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_027_record_cycle",
+      "fixture": "positive/pos_027_record_cycle.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "Node {'val': 1, 'next': <cycle>}\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_028_ir_0_1_compat",
+      "fixture": "positive/pos_028_ir_0_1_compat.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_029_within_budget",
+      "fixture": "positive/pos_029_within_budget.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "pos_030_all_arithmetic",
+      "fixture": "positive/pos_030_all_arithmetic.rcb",
+      "expected_outcome": "pass",
+      "expected_stdout": "7\n12\n3.3333333333333335\n2\n",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "neg_001_unknown_format",
+      "fixture": "negative/neg_001_unknown_format.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_002_unsupported_version",
+      "fixture": "negative/neg_002_unsupported_version.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_003_missing_functions",
+      "fixture": "negative/neg_003_missing_functions.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_004_missing_entry",
+      "fixture": "negative/neg_004_missing_entry.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_005_entry_not_found",
+      "fixture": "negative/neg_005_entry_not_found.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_006_duplicate_params",
+      "fixture": "negative/neg_006_duplicate_params.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_007_empty_param_name",
+      "fixture": "negative/neg_007_empty_param_name.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_008_unknown_opcode",
+      "fixture": "negative/neg_008_unknown_opcode.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_009_wrong_arity_no_arg",
+      "fixture": "negative/neg_009_wrong_arity_no_arg.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_010_push_invalid_type",
+      "fixture": "negative/neg_010_push_invalid_type.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_011_push_int_overflow",
+      "fixture": "negative/neg_011_push_int_overflow.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_012_push_infinite_float",
+      "fixture": "negative/neg_012_push_infinite_float.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_013_invalid_jump_target",
+      "fixture": "negative/neg_013_invalid_jump_target.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_014_call_target_not_found",
+      "fixture": "negative/neg_014_call_target_not_found.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_015_call_wrong_arity_intrinsic",
+      "fixture": "negative/neg_015_call_wrong_arity_intrinsic.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_016_call_wrong_arity_user",
+      "fixture": "negative/neg_016_call_wrong_arity_user.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_017_record_not_found",
+      "fixture": "negative/neg_017_record_not_found.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_018_record_field_mismatch",
+      "fixture": "negative/neg_018_record_field_mismatch.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "validate",
+      "expected_error_category": "IR_FORMAT_ERROR"
+    },
+    {
+      "id": "neg_019_stack_underflow",
+      "fixture": "negative/neg_019_stack_underflow.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RUNTIME_ERROR"
+    },
+    {
+      "id": "neg_020_type_mismatch",
+      "fixture": "negative/neg_020_type_mismatch.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RUNTIME_ERROR"
+    },
+    {
+      "id": "neg_021_division_by_zero",
+      "fixture": "negative/neg_021_division_by_zero.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RUNTIME_ERROR"
+    },
+    {
+      "id": "neg_022_list_index_out_of_bounds",
+      "fixture": "negative/neg_022_list_index_out_of_bounds.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RUNTIME_ERROR"
+    },
+    {
+      "id": "neg_023_null_dereference",
+      "fixture": "negative/neg_023_null_dereference.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RUNTIME_ERROR"
+    },
+    {
+      "id": "neg_024_step_limit",
+      "fixture": "negative/neg_024_step_limit.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RESOURCE_LIMIT"
+    },
+    {
+      "id": "neg_025_depth_limit",
+      "fixture": "negative/neg_025_depth_limit.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RESOURCE_LIMIT"
+    },
+    {
+      "id": "neg_026_uncaught_throw",
+      "fixture": "negative/neg_026_uncaught_throw.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "UNCAUGHT_THROW"
+    },
+    {
+      "id": "neg_027_entry_with_params",
+      "fixture": "negative/neg_027_entry_with_params.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RUNTIME_ERROR"
+    },
+    {
+      "id": "neg_028_slice_non_string",
+      "fixture": "negative/neg_028_slice_non_string.rcb",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RUNTIME_ERROR"
+    }
+  ]
+}

@@ -38,8 +38,8 @@ Push commits to `feature/windows-standalone` or `main` to trigger the workflow a
 
 ```powershell
 .\dist\onefile\cage.exe --version
-.\dist\onefile\cage.exe check examples\hello.cage
-.\dist\onefile\cage.exe run examples\hello.cage
+.\dist\onefile\cage.exe check examples\hello.rcg
+.\dist\onefile\cage.exe run examples\hello.rcg
 ```
 
 The automated smoke-test script checks both the one-file and one-folder variants, including building and running a `.rcb` file.

@@ -1,0 +1,138 @@
+{
+  "schema_version": 1,
+  "record": "ServerConfig",
+  "cases": [
+    {
+      "name": "valid_bare_host",
+      "config": {
+        "host": "remote.henworks.my.id",
+        "idPort": 21116,
+        "relayPort": 21117,
+        "key": "",
+        "autoApply": true
+      },
+      "expect": "accept"
+    },
+    {
+      "name": "valid_ipv4_with_key",
+      "config": {
+        "host": "10.0.0.5",
+        "idPort": 21116,
+        "relayPort": 21117,
+        "key": "a1b2c3d4",
+        "autoApply": false
+      },
+      "expect": "accept"
+    },
+    {
+      "name": "valid_uppercase_key",
+      "config": {
+        "host": "rd.example.com",
+        "idPort": 21116,
+        "relayPort": 21117,
+        "key": "A1B2",
+        "autoApply": true
+      },
+      "expect": "accept"
+    },
+    {
+      "name": "empty_host",
+      "config": {
+        "host": "",
+        "idPort": 21116,
+        "relayPort": 21117,
+        "key": "",
+        "autoApply": true
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "scheme_prefixed_host",
+      "config": {
+        "host": "https://remote.henworks.my.id",
+        "idPort": 21116,
+        "relayPort": 21117,
+        "key": "",
+        "autoApply": true
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "host_with_space",
+      "config": {
+        "host": "remote henworks",
+        "idPort": 21116,
+        "relayPort": 21117,
+        "key": "",
+        "autoApply": true
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "id_port_zero",
+      "config": {
+        "host": "remote.henworks.my.id",
+        "idPort": 0,
+        "relayPort": 21117,
+        "key": "",
+        "autoApply": true
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "id_port_too_high",
+      "config": {
+        "host": "remote.henworks.my.id",
+        "idPort": 65536,
+        "relayPort": 21117,
+        "key": "",
+        "autoApply": true
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "relay_port_zero",
+      "config": {
+        "host": "remote.henworks.my.id",
+        "idPort": 21116,
+        "relayPort": 0,
+        "key": "",
+        "autoApply": true
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "ports_equal",
+      "config": {
+        "host": "remote.henworks.my.id",
+        "idPort": 21116,
+        "relayPort": 21116,
+        "key": "",
+        "autoApply": true
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "odd_length_key",
+      "config": {
+        "host": "remote.henworks.my.id",
+        "idPort": 21116,
+        "relayPort": 21117,
+        "key": "abc",
+        "autoApply": true
+      },
+      "expect": "reject"
+    },
+    {
+      "name": "non_hex_key",
+      "config": {
+        "host": "remote.henworks.my.id",
+        "idPort": 21116,
+        "relayPort": 21117,
+        "key": "zz",
+        "autoApply": true
+      },
+      "expect": "reject"
+    }
+  ]
+}

@@ -9,6 +9,6 @@ pungsi main() -> int {
         total = total + daftar[i];
     }
 
-    pake peta["a"];
+    total = total + peta["a"];
     balik total;
 }

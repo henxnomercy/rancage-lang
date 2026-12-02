@@ -1,4 +1,4 @@
-// EN example: library module imported by contoh_import_en.cage
+// EN example: library module imported by contoh_import_en.rcg
 module utils;
 
 record Point {

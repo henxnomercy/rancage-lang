@@ -1,0 +1,91 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "MAKE_LIST",
+          0
+        ],
+        [
+          "STORE",
+          "stk"
+        ],
+        [
+          "LOAD",
+          "stk"
+        ],
+        [
+          "PUSH",
+          2
+        ],
+        [
+          "CALL",
+          "push",
+          2
+        ],
+        [
+          "LOAD",
+          "stk"
+        ],
+        [
+          "CALL",
+          "pop",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "LOAD",
+          "stk"
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "CALL",
+          "push",
+          2
+        ],
+        [
+          "LOAD",
+          "stk"
+        ],
+        [
+          "PUSH",
+          2
+        ],
+        [
+          "CALL",
+          "push",
+          2
+        ],
+        [
+          "LOAD",
+          "stk"
+        ],
+        [
+          "CALL",
+          "pop",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

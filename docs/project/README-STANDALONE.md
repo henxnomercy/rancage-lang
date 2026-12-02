@@ -13,9 +13,9 @@ Open PowerShell or Command Prompt in this folder:
 
 ```powershell
 .\cage.exe --version
-.\cage.exe check .\examples\hello.cage
-.\cage.exe run .\examples\hello.cage
-.\cage.exe build .\examples\hello.cage -o .\hello.rcb
+.\cage.exe check .\examples\hello.rcg
+.\cage.exe run .\examples\hello.rcg
+.\cage.exe build .\examples\hello.rcg -o .\hello.rcb
 .\cage.exe run .\hello.rcb
 ```
 

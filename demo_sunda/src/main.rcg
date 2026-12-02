@@ -1,0 +1,6 @@
+module main;
+
+fn main() -> int {
+  print("Hello from RANCAGE");
+  return 0;
+}

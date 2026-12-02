@@ -1,7 +1,7 @@
 // Contoh import multi-file: preset Sunda
-// Jalankan: cage run --lang=su examples\contoh_import_su.cage
+// Jalankan: cage run --lang=su examples\contoh_import_su.rcg
 
-mawa "pustaka_su.cage";
+mawa "pustaka_su.rcg";
 
 pungsi main() -> int {
     pasang hasil: int = tambah(10, 32);

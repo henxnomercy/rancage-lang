@@ -6,7 +6,7 @@ Before publishing any Windows standalone release:
 - [ ] GitHub Actions Windows build succeeds.
 - [ ] One-file executable smoke tests pass.
 - [ ] One-folder executable smoke tests pass.
-- [ ] Source `.cage` check/run pass from the packaged executable.
+- [ ] Source `.rcg` check/run pass from the packaged executable.
 - [ ] Bytecode `.rcb` build/run pass from the packaged executable.
 - [ ] Artifact is downloaded and tested on a clean Windows machine without Python installed.
 - [ ] SHA-256 hashes are published and verified.

@@ -1,7 +1,7 @@
-// EN example: imports utils.cage
-// Run: cage run examples\contoh_import_en.cage
+// EN example: imports utils.rcg
+// Run: cage run examples\contoh_import_en.rcg
 
-import "utils.cage";
+import "utils.rcg";
 
 fn main() -> int {
     let r: int = add(10, 32);

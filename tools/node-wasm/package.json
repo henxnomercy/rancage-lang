@@ -1,0 +1,13 @@
+{
+  "name": "rancage-node-wasm",
+  "version": "0.1.0",
+  "type": "module",
+  "private": true,
+  "description": "Node.js WebAssembly Runner V0 Conformance Adapter for RANCAGE",
+  "scripts": {
+    "test": "node --test test_node_wasm.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -76,9 +76,9 @@ def resolve_imports(
                 f"File import tidak ditemukan: {raw!r} "
                 f"(dicari di: {target})"
             )
-        if target.suffix.lower() != ".cage":
+        if target.suffix.lower() not in {".cage", ".rcg"}:
             raise RancageImportError(
-                f"File import harus berekstensi .cage: {raw!r}"
+                f"File import harus berekstensi .cage atau .rcg: {raw!r}"
             )
 
         canonical = str(target)

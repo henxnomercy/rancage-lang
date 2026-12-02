@@ -41,15 +41,15 @@ try {
             throw "Unexpected RANCAGE version: $Version"
         }
 
-        [void](Invoke-RancageChecked -Executable $Executable -Arguments @("check", "examples\hello.cage") -Label "Source check")
+        [void](Invoke-RancageChecked -Executable $Executable -Arguments @("check", "examples\hello.rcg") -Label "Source check")
 
-        $RunOutput = Invoke-RancageChecked -Executable $Executable -Arguments @("run", "examples\hello.cage") -Label "Source run"
+        $RunOutput = Invoke-RancageChecked -Executable $Executable -Arguments @("run", "examples\hello.rcg") -Label "Source run"
         if ($RunOutput -notmatch "Hello from RANCAGE" -or $RunOutput -notmatch "RANCAGE v0\.1 is running\.") {
             throw "Unexpected program output: $RunOutput"
         }
 
         $BytecodePath = Join-Path $TempRoot ("hello-" + [guid]::NewGuid().ToString("N") + ".rcb")
-        [void](Invoke-RancageChecked -Executable $Executable -Arguments @("build", "examples\hello.cage", "-o", $BytecodePath) -Label "Bytecode build")
+        [void](Invoke-RancageChecked -Executable $Executable -Arguments @("build", "examples\hello.rcg", "-o", $BytecodePath) -Label "Bytecode build")
         $BytecodeOutput = Invoke-RancageChecked -Executable $Executable -Arguments @("run", $BytecodePath) -Label "Bytecode run"
         if ($BytecodeOutput -notmatch "Hello from RANCAGE") {
             throw "Unexpected bytecode output: $BytecodeOutput"

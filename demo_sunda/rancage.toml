@@ -1,0 +1,17 @@
+# RANCAGE project manifest and sandbox policy
+
+[project]
+name = "demo_sunda"
+version = "0.1.0"
+entry = "src/main.rcg"
+preset = "en"
+assets = []
+
+[sandbox]
+max_steps = 100000
+max_depth = 64
+max_allocated_units = 16384
+
+[build]
+target = "vm"
+out_dir = "dist"
