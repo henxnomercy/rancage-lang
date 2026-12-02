@@ -205,16 +205,16 @@ function decodeTyped(raw) {
   }
   if (raw.$t === 'int') {
     if (keys.length !== 2) throw new RancageFormatError('Konstanta PUSH tidak valid');
-    if (typeof raw.v === 'bigint') return checkInt(raw.v);
+    if (typeof raw.v === 'bigint') return formatIntRange(raw.v);
     if (typeof raw.v === 'number') {
       if (!Number.isSafeInteger(raw.v)) throw new RancageFormatError('Konstanta integer di luar batas 64-bit');
-      return checkInt(BigInt(raw.v));
+      return formatIntRange(BigInt(raw.v));
     }
-    if (typeof raw.v === 'string' && /^-?\d+$/.test(raw.v)) return checkInt(exactBigInt(raw.v));
+    if (typeof raw.v === 'string' && /^-?\d+$/.test(raw.v)) return formatIntRange(exactBigInt(raw.v));
     if (raw.v && typeof raw.v === 'object' && typeof raw.v.$exactInt === 'string'
         && Object.keys(raw.v).length === 1) {
       if (!/^-?\d+$/.test(raw.v.$exactInt)) throw new RancageFormatError('Konstanta PUSH tidak valid');
-      return checkInt(exactBigInt(raw.v.$exactInt));
+      return formatIntRange(exactBigInt(raw.v.$exactInt));
     }
     throw new RancageFormatError('Konstanta PUSH tidak valid');
   }
@@ -258,7 +258,13 @@ function decodeValue(raw) {
   throw new RancageFormatError('Konstanta PUSH tidak valid');
 }
 
-function formatValue(value, seen = new Set(), depth = 0) {
+function spend(budget, units) {
+  if (!budget) return;
+  budget.left -= units;
+  if (budget.left < 0) throw new RancageLimitError('Batas keluaran program terlampaui');
+}
+
+function formatValue(value, seen = new Set(), depth = 0, budget = null) {
   if (depth > MAX_FORMAT_DEPTH) {
     if (value instanceof RancageRecord) return `${value.name} {...}`;
     if (Array.isArray(value)) return '[...]';
@@ -268,9 +274,21 @@ function formatValue(value, seen = new Set(), depth = 0) {
   if (value === true) return 'true';
   if (value === false) return 'false';
   if (value === null) return 'null';
-  if (typeof value === 'string') return depth > 0 ? `'${value}'` : value;
-  if (typeof value === 'bigint') return value.toString();
-  if (value instanceof RancageFloat) return formatFloat(value.value);
+  if (typeof value === 'string') {
+    const text = depth > 0 ? `'${value}'` : value;
+    spend(budget, text.length);
+    return text;
+  }
+  if (typeof value === 'bigint') {
+    const text = value.toString();
+    spend(budget, text.length);
+    return text;
+  }
+  if (value instanceof RancageFloat) {
+    const text = formatFloat(value.value);
+    spend(budget, text.length);
+    return text;
+  }
   if (typeof value === 'number') return formatFloat(value);
 
   if (seen.has(value)) return '<cycle>';
@@ -278,15 +296,27 @@ function formatValue(value, seen = new Set(), depth = 0) {
   try {
     if (value instanceof RancageRecord) {
       const entries = [];
-      for (const [key, item] of value.fields) entries.push(`'${key}': ${formatValue(item, seen, depth + 1)}`);
+      for (const [key, item] of value.fields) {
+        spend(budget, key.length + 4);
+        entries.push(`'${key}': ${formatValue(item, seen, depth + 1, budget)}`);
+      }
+      spend(budget, value.name.length + 4);
       return `${value.name} {${entries.join(', ')}}`;
     }
     if (Array.isArray(value)) {
-      return `[${value.map((item) => formatValue(item, seen, depth + 1)).join(', ')}]`;
+      const parts = [];
+      for (let i = 0; i < value.length; i += 1) {
+        parts.push(formatValue(value[i], seen, depth + 1, budget));
+        spend(budget, 2);
+      }
+      return `[${parts.join(', ')}]`;
     }
     if (value instanceof Map) {
       const entries = [];
-      for (const [key, item] of value) entries.push(`'${key}': ${formatValue(item, seen, depth + 1)}`);
+      for (const [key, item] of value) {
+        spend(budget, key.length + 4);
+        entries.push(`'${key}': ${formatValue(item, seen, depth + 1, budget)}`);
+      }
       return `{${entries.join(', ')}}`;
     }
     return String(value);
@@ -424,7 +454,8 @@ function describeType(value) {
 
 function callIntrinsic(name, args, state, emit) {
   if (name === 'print') {
-    emit(formatValue(args[0]));
+    const budget = { left: state.limits.maxOutputBytes - state.bytes };
+    emit(formatValue(args[0], new Set(), 0, budget));
     return null;
   }
   if (name === 'int') {
@@ -902,6 +933,13 @@ function exactBigInt(text) {
   } catch (error) {
     failFormat('Konstanta PUSH tidak valid');
   }
+}
+
+function formatIntRange(value) {
+  if (value < MIN_INT64 || value > MAX_INT64) {
+    throw new RancageFormatError(`Konstanta integer di luar batas 64-bit: ${value}`);
+  }
+  return value;
 }
 
 function validateRecords(rawRecords) {
