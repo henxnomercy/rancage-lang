@@ -96,6 +96,7 @@ INTRINSICS = {
     "map_remove": 2,
     "str": 1,
     "keys": 1,
+    "int": 1,
 }
 
 STAGE0_OPS = {
@@ -403,7 +404,45 @@ class VirtualMachine:
                 raise RancageRuntimeError("Batas kapasitas koleksi terlampaui")
             self._charge_allocation(count + 1)
             return list(target.keys())
+        if name == "int":
+            return self._convert_to_int(args[0])
         raise RancageRuntimeError(f"Intrinsic tidak dikenal: {name}")
+
+    def _convert_to_int(self, value: Any) -> int:
+        """Convert a scalar to an int. See SPEC.md 3.5 for the exact contract."""
+        if value is None:
+            raise RancageRuntimeError("Null reference dereference")
+        if isinstance(value, bool):
+            return 1 if value else 0
+        if type(value) is int:
+            return value
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise RancageRuntimeError(f"Function int cannot convert the non-finite float {value!r}")
+            truncated = math.trunc(value)
+            if not (MIN_INT64 <= truncated <= MAX_INT64):
+                raise RancageRuntimeError("Integer overflow on int() conversion")
+            return truncated
+        if isinstance(value, str):
+            return self._parse_int_text(value)
+        raise RancageRuntimeError(f"Function int does not support type: {type(value).__name__}")
+
+    @staticmethod
+    def _parse_int_text(text: str) -> int:
+        """Parse a base-10 integer string. Surrounding spaces are allowed."""
+        body = text.strip()
+        negative = False
+        if body[:1] in ("+", "-"):
+            negative = body[0] == "-"
+            body = body[1:]
+        if not body or any(ch not in "0123456789" for ch in body):
+            raise RancageRuntimeError(f"Function int cannot parse {text!r} as a base-10 integer")
+        parsed = int(body)
+        if negative:
+            parsed = -parsed
+        if not (MIN_INT64 <= parsed <= MAX_INT64):
+            raise RancageRuntimeError("Integer overflow on int() conversion")
+        return parsed
 
     def _call(self, name: str, args: list, depth: int):
         if depth >= self.max_depth:
@@ -696,12 +735,15 @@ class VirtualMachine:
         if op == "EQ":
             if isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(b, (int, float)) and not isinstance(b, bool):
                 return a == b
-            return type(a) is type(b) and a == b
+            return self._values_equal(a, b)
         if op == "NE":
             if isinstance(a, (int, float)) and not isinstance(a, bool) and isinstance(b, (int, float)) and not isinstance(b, bool):
                 return a != b
-            return not (type(a) is type(b) and a == b)
+            return not self._values_equal(a, b)
         if op in ("LT", "LE", "GT", "GE"):
+            if isinstance(a, str) and isinstance(b, str):
+                cmp = self._compare_strings(a, b)
+                return {"LT": cmp < 0, "LE": cmp <= 0, "GT": cmp > 0, "GE": cmp >= 0}[op]
             a, b = self._require_number(a), self._require_number(b)
             return {"LT": a < b, "LE": a <= b, "GT": a > b, "GE": a >= b}[op]
         if op == "AND":
@@ -709,6 +751,83 @@ class VirtualMachine:
         if op == "OR":
             return self._require_bool(a) or self._require_bool(b)
         raise RancageRuntimeError(f"Opcode tidak didukung: {op}")
+
+    @staticmethod
+    def _compare_strings(a: str, b: str) -> int:
+        """Compare two strings by Unicode code point, like Python string ordering."""
+        if a == b:
+            return 0
+        return -1 if a < b else 1
+
+    def _values_equal(self, a: Any, b: Any, seen: set[tuple[int, int]] | None = None) -> bool:
+        """Structural equality for runtime values.
+
+        Lists and maps compare by value (element-wise / key-wise). Records compare
+        by value when they have the same record type, comparing their fields
+        recursively; records of different types are never equal. A record and a
+        map are different kinds of value and are never equal.
+        """
+        if a is b:
+            return True
+        if isinstance(a, bool) or isinstance(b, bool):
+            return a is b
+        if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+            return a == b
+        if a is None or b is None:
+            return a is None and b is None
+        if isinstance(a, str) or isinstance(b, str):
+            return type(a) is type(b) and a == b
+        a_is_record = isinstance(a, RecordInstance)
+        b_is_record = isinstance(b, RecordInstance)
+        if a_is_record != b_is_record:
+            return False
+        if a_is_record:
+            if a.name != b.name:
+                return False
+            if a.fields.keys() != b.fields.keys():
+                return False
+            seen = seen if seen is not None else set()
+            pair = (id(a), id(b))
+            if pair in seen:
+                return True
+            seen.add(pair)
+            try:
+                return all(self._values_equal(a.fields[k], b.fields[k], seen) for k in a.fields)
+            finally:
+                seen.discard(pair)
+        a_is_list = isinstance(a, list)
+        b_is_list = isinstance(b, list)
+        if a_is_list != b_is_list:
+            return False
+        if a_is_list:
+            if len(a) != len(b):
+                return False
+            seen = seen if seen is not None else set()
+            pair = (id(a), id(b))
+            if pair in seen:
+                return True
+            seen.add(pair)
+            try:
+                return all(self._values_equal(x, y, seen) for x, y in zip(a, b))
+            finally:
+                seen.discard(pair)
+        a_is_map = isinstance(a, dict)
+        b_is_map = isinstance(b, dict)
+        if a_is_map != b_is_map:
+            return False
+        if a_is_map:
+            if len(a) != len(b):
+                return False
+            seen = seen if seen is not None else set()
+            pair = (id(a), id(b))
+            if pair in seen:
+                return True
+            seen.add(pair)
+            try:
+                return all(k in b and self._values_equal(v, b[k], seen) for k, v in a.items())
+            finally:
+                seen.discard(pair)
+        return a == b
 
     @staticmethod
     def _format(value: Any) -> str:

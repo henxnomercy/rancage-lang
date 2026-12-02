@@ -100,6 +100,7 @@ Result JSON fields: `status`, `stdout`, `exit_code`, `error_phase`, `error_categ
 | map_remove | 2 | any | Remove key |
 | str | 1 | str | Text form of a scalar (int/float/bool/string/null); same formatting as `print` |
 | keys | 1 | list[str] | Map keys in insertion order; snapshot of the key list |
+| int | 1 | int | Integer value of a scalar; float truncates toward zero, bool is 0/1, string is parsed as base-10 |
 
 ## 5. Runtime Value Semantics
 
@@ -124,6 +125,9 @@ Result JSON fields: `status`, `stdout`, `exit_code`, `error_phase`, `error_categ
 ### 5.5 Records
 - Fixed fields, immutable type
 - Mutable instances
+- Equality is by value: two records of the same type are equal when their fields
+  are equal, compared recursively into lists, maps, and nested records
+- Records of different types are never equal; a record is never equal to a map
 
 ### 5.6 Formatting
 - Nested collections: `[a, b]`
@@ -132,6 +136,17 @@ Result JSON fields: `status`, `stdout`, `exit_code`, `error_phase`, `error_categ
 - Max depth: 32
 - `str(x)` uses this same formatter, so `print(str(x))` and `print(x)` agree
   for `int`, `float`, `bool`, `string`, and `null`
+
+### 5.7 Comparison and equality
+- `<`, `<=`, `>`, `>=` accept two numbers or two strings
+- Strings compare lexicographically by Unicode code point (Python `str` order),
+  not by locale collation
+- `==` and `!=` compare lists, maps, and records structurally, by value
+- A record compared against a map is a static type error; the VM has no
+  representation for that comparison
+- `int(x)` truncates floats toward zero, maps bool to 0/1, and parses a string
+  as a base-10 integer with an optional sign and surrounding whitespace;
+  anything else is a runtime error naming the value
 
 ## 6. Resource Limits
 

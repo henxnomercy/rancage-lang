@@ -93,7 +93,7 @@ The spirit of the name — *cakap* (eloquence), *cekatan* (agility), *kreatif*, 
 - Comments: `//` and `/* ... */`
 - Collections: list, map, record instantiation and field access
 - Nullable types and indexing (including negative index and unicode string indexing)
-- Intrinsics: `len`, `push`, `pop`, `ord`, `chr`, `slice`, `map_has`, `map_remove`, `str`, `keys`, etc.
+- Intrinsics: `len`, `push`, `pop`, `ord`, `chr`, `slice`, `map_has`, `map_remove`, `str`, `keys`, `int`, etc.
 - Error handling: `try`/`catch`/`throw` (English and Sundanese preset `coba`/`tewak`/`balang`)
 - Modules/imports with depth limit and cyclic-import rejection
 - Static type checking before code generation

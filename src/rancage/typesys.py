@@ -5,7 +5,7 @@ from .ast import *
 
 VALID_PRIMITIVES = {"int", "float", "bool", "string", "void"}
 NUMERIC = {"int", "float"}
-INTRINSICS = {"print", "len", "push", "pop", "ord", "chr", "slice", "map_has", "map_remove", "str", "keys"}
+INTRINSICS = {"print", "len", "push", "pop", "ord", "chr", "slice", "map_has", "map_remove", "str", "keys", "int"}
 
 class RancageTypeError(Exception):
     def __init__(self, message: str, span: Span):
@@ -364,10 +364,16 @@ class TypeChecker:
                 raise RancageTypeError(f"Operator '{expr.op}' tidak mendukung {left} dan {right}", expr.span)
             if expr.op in ("<", "<=", ">", ">="):
                 if left in NUMERIC and right in NUMERIC: return "bool"
-                raise RancageTypeError(f"Operator '{expr.op}' membutuhkan dua angka", expr.span)
+                if left == right == "string": return "bool"
+                raise RancageTypeError(f"Operator '{expr.op}' requires two numbers or two strings", expr.span)
             if expr.op in ("==", "!="):
                 if left == right or (left in NUMERIC and right in NUMERIC): return "bool"
                 if self.is_assignable(left, right) or self.is_assignable(right, left): return "bool"
+                # Two record types may differ; the comparison is still well typed and
+                # evaluates to false at runtime. A record against a map stays an error.
+                left_base = left[:-1] if left.endswith("?") else left
+                right_base = right[:-1] if right.endswith("?") else right
+                if left_base in self.records and right_base in self.records: return "bool"
                 raise RancageTypeError(f"Tidak bisa membandingkan {left} dengan {right}", expr.span)
             if expr.op in ("&&", "||"):
                 if left == right == "bool": return "bool"
@@ -468,6 +474,14 @@ class TypeChecker:
                 if base_t.startswith("map[string, ") and base_t.endswith("]"):
                     return "list[string]"
                 raise RancageTypeError(f"Argumen 'keys' harus bertipe map, bukan {arg_t}", expr.span)
+            if expr.name == "int":
+                if len(expr.args) != 1:
+                    raise RancageTypeError(f"Function 'int' requires 1 argument, received {len(expr.args)}", expr.span)
+                arg_t = self._expr(expr.args[0], env, None, consts)
+                base_t = arg_t[:-1] if arg_t.endswith("?") else arg_t
+                if base_t in ("int", "float", "bool", "string"):
+                    return "int"
+                raise RancageTypeError(f"Function 'int' does not support argument of type {arg_t}", expr.span)
             sig = self.signatures.get(expr.name)
             if sig is None:
                 raise RancageTypeError(f"Fungsi '{expr.name}' tidak dikenal", expr.span)

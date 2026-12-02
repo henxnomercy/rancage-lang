@@ -2,7 +2,7 @@
 
 **Document status:** normative baseline for the current implementation  
 **Implementation version:** 0.2.0a1 (development preview); `v0.1.0` remains the frozen initial release  
-**Specification revision:** 2026-11-28  
+**Specification revision:** 2026-12-02  
 **Reference IR version:** 0.2 (0.1 remains readable by the reference VM)  
 **Working name:** RANCAGE (provisional; not trademark-cleared)
 
@@ -51,7 +51,7 @@ The ownership model is a project policy proposal. Final copyright ownership, com
 | `map[string, V]` | String-keyed map |
 | Record name | Nominal product type declared with `record` |
 
-`int`/`float` do not implicitly convert. Boolean values are not integers. `+` concatenates two strings. Map keys are restricted to `string`. Type nesting is bounded (parser depth limit 64).
+`int`/`float` do not implicitly convert. Boolean values are not integers. `+` concatenates two strings. Map keys are restricted to `string`. Type nesting is bounded (parser depth limit 64). Explicit conversions are available through the `int` and `str` intrinsics (§3.5).
 
 ### 3.3 Grammar (implemented subset)
 
@@ -113,12 +113,31 @@ Signatures are checked statically; arity mismatches are errors.
 | `map_remove(map, key)` | map, string -> bool | Removes a key, reports whether it existed |
 | `str(x)` | int/float/bool/string/null -> string | Text form of a scalar, using the same formatting as `print` |
 | `keys(map)` | map -> list[string] | Map keys in insertion order |
+| `int(x)` | int/float/bool/string -> int | Integer value of a scalar |
 
 Indexing works on strings, lists, and maps. Integer indices are bounds-checked (negative indices are rejected), and map lookup of a missing key is a runtime error distinct from a stored `null`.
 
 `str` returns the text form of a scalar value and uses exactly the formatting that `print` applies to the same value, so `print(str(x))` and `print(x)` agree. It accepts `int`, `float`, `bool`, `string`, and `null`; `null` becomes `"null"`, `true`/`false` become `"true"`/`"false"`, and a `string` is returned unchanged. Other types (lists, maps, records) are rejected by the type checker. `str` never performs host-locale or environment-dependent formatting.
 
 `keys` returns the map's keys as a `list[string]` in insertion order (the same order the map stores them). The returned list is a snapshot: later insertions or removals on the source map do not change it. A non-map argument is rejected by the type checker and by the VM.
+
+`int` converts a scalar to an `int`. A `float` is truncated toward zero, so `int(3.9)` is `3` and `int(-3.9)` is `-3`. A `bool` becomes `0` or `1`. An `int` is returned unchanged. A `string` is parsed as a base-10 integer: an optional leading `-` or `+`, then one or more decimal digits, with surrounding whitespace allowed. Anything else raises a runtime error naming the offending value. Lists, maps, and records are rejected by the type checker. The result is bounded by the signed 64-bit range, so an out-of-range value raises a runtime error rather than wrapping.
+
+`int` shares its name with the `int` type keyword. The parser resolves this unambiguously: `int` is a type name only where a type is expected (after `:` in a declaration or parameter list, or in a return type), and a call expression `int(...)` is always the intrinsic. The two namespaces are separate, so `let x: int = int("42");` is valid and the intrinsic name is reserved, exactly like `str` and `keys`.
+
+### 3.5.1 Comparison and equality
+
+The relational operators `<`, `<=`, `>`, and `>=` accept two numbers or two strings. Two strings are compared lexicographically by Unicode code point, which is the same ordering Python uses for `str`. The comparison is not locale-aware: `"Z"` sorts before `"a"`. Comparing a string with a number is a static type error.
+
+The equality operators `==` and `!=` compare values structurally:
+
+- Two lists are equal when they have the same length and equal elements.
+- Two maps are equal when they have the same keys and equal values.
+- Two records are equal when they have the same record type and equal field values, compared recursively into lists, maps, and nested records.
+- Two records of different record types are never equal.
+- A record and a map are never equal; comparing them is a static type error.
+
+Equality is by value, so a record compares equal to a separate but identical record instance. A record that contains itself is equal to itself and does not hang the comparison.
 
 ### 3.6 Keyword presets
 
@@ -217,7 +236,7 @@ Secret management guidance: do not embed private keys or authoritative business 
 - `v0.1.0` is frozen. Changes to its semantics or to the IR schema require a separately reviewed, versioned proposal and owner approval.
 - The reference VM accepts IR versions 0.1 and 0.2; other versions are rejected.
 - Each release must include lexer/parser tests, positive and negative type tests, VM/backend conformance tests, example output tests, per-backend feature declarations, and a backward-compatibility statement.
-- Current verification: 188 unit and integration tests under `tests/`, run with `PYTHONPATH=src python -m unittest discover -s tests -v` (or `run-tests.cmd` on Windows).
+- Current verification: 306 unit and integration tests under `tests/`, run with `PYTHONPATH=src python -m unittest discover -s tests -v` (or `run-tests.cmd` on Windows). The 58-case conformance corpus runs with `python tests/conformance/run_conformance.py`.
 
 ## 8. Versioning
 
