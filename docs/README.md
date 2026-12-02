@@ -53,7 +53,6 @@ All paths are relative to the repository root.
 
 **⚠️ These documents are under review and not approved for implementation.**
 
-- [ROADMAP-EVALUATION.md](research/roadmap/ROADMAP-EVALUATION.md) — Roadmap alternatives.
 - [SELF-HOSTING-FEASIBILITY.md](research/feasibility/SELF-HOSTING-FEASIBILITY.md) — Self-hosting feasibility study.
 - [RPR-PROPOSAL.md](research/rpr/proposals/RPR-PROPOSAL.md) — RPR proposal (initial revision).
 - [RPR-PROPOSAL-v0.2.md](research/rpr/proposals/RPR-PROPOSAL-v0.2.md) — RPR revision 0.2.
