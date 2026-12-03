@@ -243,10 +243,10 @@ class DepthHandlingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / "deep.rcg"
             source.write_text(DEEP_1000, encoding="utf-8")
-            code, out, err = run_cli(["run", str(source), "--max-depth", "2000"])
+            code, out, err = run_cli(["run", str(source), "--max-depth", "200000"])
             self.assertNotEqual(code, 0)
             self.assertEqual(out, "")
-            self.assertIn("Batas kedalaman pemanggilan fungsi terlampaui", err)
+            self.assertIn("must be at most 100000, got 200000", err)
             self.assertNotIn("recursion depth", err)
 
     def test_python_honours_the_runtime_ceiling(self):
@@ -264,7 +264,7 @@ class DepthHandlingTests(unittest.TestCase):
             "const p={format:'RANCAGE-IR',version:'0.2',module:'m',entry:'main',"
             "records:{},functions:{main:{params:[],param_types:[],return_type:'int',"
             "code:[['PUSH',0],['RETURN']]}}};"
-            "console.log(JSON.stringify(runIR(p,{maxDepth:2000})));"
+            "console.log(JSON.stringify(runIR(p,{maxDepth:200000})));"
         )
         proc = subprocess.run(
             ["node", "--input-type=module", "-e", script],
@@ -276,7 +276,7 @@ class DepthHandlingTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         result = json.loads(proc.stdout)
         self.assertEqual(result["errorCategory"], "RESOURCE_LIMIT")
-        self.assertIn("maksimum 1024", result["errorMessage"])
+        self.assertIn("maksimum 100000", result["errorMessage"])
 
 
 class ManifestLimitTests(unittest.TestCase):

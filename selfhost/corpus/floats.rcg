@@ -1,0 +1,14 @@
+fn main() -> int {
+    let one: float = 1.0;
+    let half: float = 0.5;
+    let big: float = 100000000000000000000.0;
+    let tiny: float = 0.00001;
+    let e16: float = 10000000000000000.0;
+    let e4: float = 0.0001;
+    print(one + half);
+    print(big);
+    print(tiny);
+    print(e16);
+    print(e4);
+    return 0;
+}

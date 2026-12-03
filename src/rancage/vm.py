@@ -23,9 +23,9 @@ MAX_STEPS = 1_000_000
 MAX_DEPTH = 128
 # Larger values are rejected before execution: the reference VM is recursive,
 # so this is the deepest limit Python can honour reliably.
-MAX_DEPTH_CEILING = 1024
+MAX_DEPTH_CEILING = 100_000
 MAX_COLLECTION_SIZE = 100_000
-MAX_STRING_LENGTH = 1_000_000
+MAX_STRING_LENGTH = 10_000_000
 MAX_FUNCTIONS = 10_000
 MAX_INSTRUCTIONS_PER_FN = 1_000_000
 

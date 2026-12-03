@@ -1,0 +1,13 @@
+fn main() -> int {
+    let accented: string = "Acé";
+    let emoji: string = "😀";
+    let quoted: string = "dia berkata: \"halo\"";
+    let path: string = "C:\\tmp";
+    let tabbed: string = "kiri\tkanan";
+    print(len(accented));
+    print(len(emoji));
+    print(quoted);
+    print(path);
+    print(tabbed);
+    return 0;
+}

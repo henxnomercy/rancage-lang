@@ -55,6 +55,11 @@ Thumbs.db
 # Agent scratch: probes, dumps, one-off fix scripts, raw logs
 /_out.txt
 /_examples_list.txt
+/tmp_*.py
+/tmp_*.rcg
+/tmp_corpus/
+/tmp_parts/
+/s5_out.txt
 tools/_probe*.py
 tests/conformance/_*
 !tests/conformance/__init__.py

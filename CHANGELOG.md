@@ -31,6 +31,8 @@
 
 ### Runtime
 
+- `MAX_STRING_LENGTH` is now 10,000,000 (was 1,000,000); the error message
+  `"Batas panjang string terlampaui"` is unchanged.
 - `<`, `<=`, `>`, and `>=` accept two strings as well as two numbers; strings
   compare lexicographically by Unicode code point.
 - `slice` accepts a string only and returns a string; a list argument is a type

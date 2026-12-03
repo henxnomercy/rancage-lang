@@ -241,7 +241,7 @@ The JavaScript runtime clamps a requested depth limit to 1,024. Python's own
 recursion limit (about 1,000 frames) can fire before a larger VM depth limit, so
 a very deep recursion may fail with a Python recursion error even when the VM
 budget is higher. The other runtime caps (collection size 100,000, string length
-1,000,000, functions 10,000, instructions per function 1,000,000, format depth
+10_000_000, functions 10,000, instructions per function 1,000,000, format depth
 32) are fixed and not tunable. See [SPEC.md](SPEC.md) section 5.2.1.
 
 The REPL prompt is `❯ ` (U+276F followed by a space), with an ASCII `> ` fallback

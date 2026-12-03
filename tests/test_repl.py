@@ -627,7 +627,7 @@ class Stage0PreservationTests(unittest.TestCase):
         self.assertEqual(vm_module.MAX_STEPS, 1_000_000)
         self.assertEqual(vm_module.MAX_DEPTH, 128)
         self.assertEqual(vm_module.MAX_COLLECTION_SIZE, 100_000)
-        self.assertEqual(vm_module.MAX_STRING_LENGTH, 1_000_000)
+        self.assertEqual(vm_module.MAX_STRING_LENGTH, 10_000_000)
 
     def test_stage0_pipeline_behaviour_intact(self):
         output = []
