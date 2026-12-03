@@ -1,0 +1,32 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "PUSH",
+          2
+        ],
+        [
+          "MAKE_LIST",
+          2
+        ],
+        [
+          "PUSH",
+          5
+        ],
+        [
+          "LIST_GET"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

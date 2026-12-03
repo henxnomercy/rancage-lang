@@ -62,6 +62,49 @@ class RancageLanguageTests(unittest.TestCase):
         self.assertEqual(out, ["hello"])
         self.assertEqual(code, 0)
 
+    def test_in_operator_map_key_membership(self):
+        source = '''fn main() -> int {
+            let values: map[string, int] = {"key": 7};
+            let found: bool = "key" in values;
+            if (found) { print("yes"); }
+            return 0;
+        }'''
+        out, _, ir = self.run_source(source)
+        self.assertEqual(out, ["yes"])
+        code = ir["functions"]["main"]["code"]
+        self.assertIn(["CALL", "map_has", 2], code)
+
+    def test_in_operator_evaluates_map_before_key(self):
+        source = '''fn key() -> string { print("key"); return "x"; }
+        fn values() -> map[string, int] { print("map"); return {"x": 1}; }
+        fn main() -> int { print(key() in values()); return 0; }'''
+        out, _, _ = self.run_source(source)
+        self.assertEqual(out, ["map", "key", "true"])
+
+    def test_in_operator_sundanese_keyword_has_canonical_ir(self):
+        source_en = '''fn main() -> int {
+            let values: map[string, int] = {"key": 7};
+            print("key" in values);
+            return 0;
+        }'''
+        source_su = '''pungsi main() -> int {
+            pasang values: map[string, int] = {"key": 7};
+            print("key" dina values);
+            balik 0;
+        }'''
+        self.assertEqual(compile_text(source_en), compile_program(parse_source(source_su, "su")))
+        self.assertEqual(Lexer('dina', lang="en").tokenize()[0].kind, "IDENT")
+        with self.assertRaises(RancageSyntaxError):
+            parse_source('pungsi main() -> int { pasang dina: int = 1; balik 0; }', "su")
+
+    def test_in_operator_requires_string_key_and_map(self):
+        with self.assertRaises(RancageTypeError):
+            compile_text('fn main() -> int { let values: map[string, int] = {}; print(1 in values); return 0; }')
+        with self.assertRaises(RancageTypeError):
+            compile_text('fn main() -> int { print("x" in "xyz"); return 0; }')
+        with self.assertRaises(RancageSyntaxError):
+            parse_source('fn main() -> int { let in: int = 1; return 0; }')
+
     def test_functions(self):
         out, _, _ = self.run_source('fn double(x: int) -> int { return x * 2; } fn main() -> int { print(double(21)); return 0; }')
         self.assertEqual(out, ["42"])

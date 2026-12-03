@@ -1,0 +1,80 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "PUSH",
+          9
+        ],
+        [
+          "PUSH",
+          2
+        ],
+        [
+          "SUB"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "PUSH",
+          20
+        ],
+        [
+          "PUSH",
+          8
+        ],
+        [
+          "SUB"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "PUSH",
+          10
+        ],
+        [
+          "PUSH",
+          3
+        ],
+        [
+          "DIV"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "ADD"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

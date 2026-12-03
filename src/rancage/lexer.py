@@ -37,6 +37,7 @@ KEYWORDS_EN = {
     "throw": "THROW",
     "break": "BREAK",
     "continue": "CONTINUE",
+    "in": "IN",
 }
 LITERALS_EN = {"true": "TRUE", "false": "FALSE", "null": "NULL"}
 
@@ -57,6 +58,7 @@ KEYWORDS_SU = {
     "balang": "THROW",
     "eureun": "BREAK",
     "tuluy": "CONTINUE",
+    "dina": "IN",
 }
 LITERALS_SU = {"bener": "TRUE", "salah": "FALSE", "kosong": "NULL"}
 
@@ -77,6 +79,7 @@ CANONICAL_KEYWORDS = {
     "THROW": "throw",
     "BREAK": "break",
     "CONTINUE": "continue",
+    "IN": "in",
     "TRUE": "true",
     "FALSE": "false",
     "NULL": "null",

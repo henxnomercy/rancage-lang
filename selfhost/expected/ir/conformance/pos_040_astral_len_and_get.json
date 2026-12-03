@@ -1,0 +1,142 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "module": "main",
+  "entry": "main",
+  "records": {},
+  "functions": {
+    "main": {
+      "params": [],
+      "param_types": [],
+      "return_type": "int",
+      "code": [
+        [
+          "PUSH",
+          128512
+        ],
+        [
+          "CALL",
+          "chr",
+          1
+        ],
+        [
+          "STORE",
+          "e"
+        ],
+        [
+          "PUSH",
+          "a"
+        ],
+        [
+          "LOAD",
+          "e"
+        ],
+        [
+          "ADD"
+        ],
+        [
+          "PUSH",
+          "b"
+        ],
+        [
+          "ADD"
+        ],
+        [
+          "STORE",
+          "s"
+        ],
+        [
+          "LOAD",
+          "e"
+        ],
+        [
+          "CALL",
+          "len",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "LOAD",
+          "s"
+        ],
+        [
+          "CALL",
+          "len",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "LOAD",
+          "s"
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "STRING_GET"
+        ],
+        [
+          "LOAD",
+          "e"
+        ],
+        [
+          "EQ"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "LOAD",
+          "e"
+        ],
+        [
+          "CALL",
+          "ord",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "RETURN"
+        ],
+        [
+          "PUSH",
+          null
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  }
+}

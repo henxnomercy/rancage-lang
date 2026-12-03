@@ -1,0 +1,64 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "PUSH",
+          3
+        ],
+        [
+          "PUSH",
+          5
+        ],
+        [
+          "LT"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "PUSH",
+          7
+        ],
+        [
+          "PUSH",
+          5
+        ],
+        [
+          "GT"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "PUSH",
+          3
+        ],
+        [
+          "PUSH",
+          5
+        ],
+        [
+          "EQ"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

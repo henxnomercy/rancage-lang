@@ -310,6 +310,7 @@ fn p_canon_kind(kind: string) -> string {
     if (kind == "THROW") { return "throw"; }
     if (kind == "BREAK") { return "break"; }
     if (kind == "CONTINUE") { return "continue"; }
+    if (kind == "IN") { return "in"; }
     if (kind == "TRUE") { return "true"; }
     if (kind == "FALSE") { return "false"; }
     if (kind == "NULL") { return "null"; }
@@ -345,6 +346,7 @@ fn p_is_keyword_en(word: string) -> bool {
     if (word == "throw") { return true; }
     if (word == "break") { return true; }
     if (word == "continue") { return true; }
+    if (word == "in") { return true; }
     return false;
 }
 
@@ -479,6 +481,7 @@ fn p_precedence(op: string) -> int {
     if (op == "<=") { return 4; }
     if (op == ">") { return 4; }
     if (op == ">=") { return 4; }
+    if (op == "in") { return 4; }
     if (op == "+") { return 5; }
     if (op == dash) { return 5; }
     if (op == "*") { return 6; }
@@ -574,13 +577,13 @@ fn p_expr(p: PState, min_prec: int) -> Node {
     }
     // Binary operators by precedence.
     while (true) {
-        let op: string = p_cur(p).value;
+        let op: string = p_canon(p_cur(p));
         let prec: int = p_precedence(op);
         if (prec < min_prec) { break; }
         let op_tok: Token = p_advance(p);
         let right: Node = p_expr(p, prec + 1);
         let sp4: SP = p_span(p, op_tok.line, op_tok.column);
-        left = mk_node(n_binary(sp4, left.json, op_tok.value, right.json), "Binary", sp4);
+        left = mk_node(n_binary(sp4, left.json, op, right.json), "Binary", sp4);
     }
     return left;
 }

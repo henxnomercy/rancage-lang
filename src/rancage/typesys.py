@@ -366,6 +366,12 @@ class TypeChecker:
                 if left in NUMERIC and right in NUMERIC: return "bool"
                 if left == right == "string": return "bool"
                 raise RancageTypeError(f"Operator '{expr.op}' requires two numbers or two strings", expr.span)
+            if expr.op == "in":
+                if left != "string":
+                    raise RancageTypeError(f"Argumen 2 'map_has' harus bertipe string, bukan {left}", expr.span)
+                if not (right.startswith("map[string, ") and right.endswith("]")):
+                    raise RancageTypeError(f"Argumen 1 'map_has' harus bertipe map, bukan {right}", expr.span)
+                return "bool"
             if expr.op in ("==", "!="):
                 if left == right or (left in NUMERIC and right in NUMERIC): return "bool"
                 if self.is_assignable(left, right) or self.is_assignable(right, left): return "bool"

@@ -1,0 +1,63 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "MAKE_MAP",
+          0
+        ],
+        [
+          "STORE",
+          "mp"
+        ],
+        [
+          "LOAD",
+          "mp"
+        ],
+        [
+          "PUSH",
+          "k1"
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "MAP_SET"
+        ],
+        [
+          "LOAD",
+          "mp"
+        ],
+        [
+          "PUSH",
+          "k2"
+        ],
+        [
+          "PUSH",
+          2
+        ],
+        [
+          "MAP_SET"
+        ],
+        [
+          "LOAD",
+          "mp"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

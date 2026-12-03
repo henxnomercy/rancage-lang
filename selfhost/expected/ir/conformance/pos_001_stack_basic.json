@@ -1,0 +1,50 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "PUSH",
+          10
+        ],
+        [
+          "STORE",
+          "x"
+        ],
+        [
+          "LOAD",
+          "x"
+        ],
+        [
+          "PUSH",
+          5
+        ],
+        [
+          "ADD"
+        ],
+        [
+          "STORE",
+          "y"
+        ],
+        [
+          "LOAD",
+          "y"
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "POP"
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

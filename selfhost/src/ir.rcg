@@ -914,6 +914,15 @@ fn ty_eval(tc: TC, n: JNode, expected: string) -> string {
             }
             throw "Operator '" + op2 + "' requires two numbers or two strings";
         }
+        if (op2 == "in") {
+            if (left != "string") {
+                throw "Argumen 2 'map_has' harus bertipe string, bukan " + left;
+            }
+            if (!ty_is_map(right)) {
+                throw "Argumen 1 'map_has' harus bertipe map, bukan " + right;
+            }
+            return "bool";
+        }
         if (op2 == "==" || op2 == "!=") {
             if (left == right || (ty_numeric(left) && ty_numeric(right))) {
                 return "bool";
@@ -1437,9 +1446,16 @@ fn cp_expr(ctx: Ctx, n: JNode) -> void {
         return;
     }
     if (kind == "Binary") {
-        cp_expr(ctx, js_get(n, "left"));
-        cp_expr(ctx, js_get(n, "right"));
-        cp_emit0(ctx, cp_binop(js_text(js_get(n, "op"))));
+        let op3: string = js_text(js_get(n, "op"));
+        if (op3 == "in") {
+            cp_expr(ctx, js_get(n, "right"));
+            cp_expr(ctx, js_get(n, "left"));
+            cp_emit2(ctx, "CALL", jstr("map_has"), "2");
+        } else {
+            cp_expr(ctx, js_get(n, "left"));
+            cp_expr(ctx, js_get(n, "right"));
+            cp_emit0(ctx, cp_binop(op3));
+        }
         return;
     }
     if (kind == "Call") {
@@ -1699,6 +1715,7 @@ fn cp_function(node: JNode) -> string {
     return "{\"code\":" + cp_code_json(ctx.code) + ",\"param_types\":" + cp_str_list(ptypes) + ",\"params\":" + cp_str_list(pnames) + ",\"return_type\":" + jstr(js_text(js_get(node, "return_type"))) + "}";
 }
 
+
 fn cp_record(rec: JNode) -> string {
     let fields: list[JNode] = js_get(rec, "fields").items;
     let parts: list[string] = [];
@@ -1759,9 +1776,5 @@ fn ir_dump(source: string, lang: string) -> string {
         return "ERROR:" + e;
     }
 }
-
-
-
-
 
 

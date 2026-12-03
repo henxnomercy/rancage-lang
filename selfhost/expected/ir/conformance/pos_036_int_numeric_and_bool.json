@@ -1,0 +1,101 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "module": "main",
+  "entry": "main",
+  "records": {},
+  "functions": {
+    "main": {
+      "params": [],
+      "param_types": [],
+      "return_type": "int",
+      "code": [
+        [
+          "PUSH",
+          3.9
+        ],
+        [
+          "CALL",
+          "int",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "PUSH",
+          3.9
+        ],
+        [
+          "NEG"
+        ],
+        [
+          "CALL",
+          "int",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "PUSH",
+          true
+        ],
+        [
+          "CALL",
+          "int",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "PUSH",
+          false
+        ],
+        [
+          "CALL",
+          "int",
+          1
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "RETURN"
+        ],
+        [
+          "PUSH",
+          null
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  }
+}

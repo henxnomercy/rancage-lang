@@ -1,0 +1,12 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "9.9",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": []
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

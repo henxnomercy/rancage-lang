@@ -3,7 +3,7 @@ from __future__ import annotations
 from .ast import *
 from .lexer import Lexer, Token, RancageSyntaxError, KEYWORDS, RESERVED, CANONICAL_KEYWORDS
 
-PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=": 4,
+PRECEDENCE = {"||": 1, "&&": 2, "==": 3, "!=": 3, "<": 4, "<=": 4, ">": 4, ">=": 4, "in": 4,
               "+": 5, "-": 5, "*": 6, "/": 6, "%": 6}
 
 class Parser:
@@ -33,7 +33,7 @@ class Parser:
             return CANONICAL_KEYWORDS[tok.kind]
         if tok.kind == "IDENT":
             # EN-mode: keywords emitted as IDENT matched by value
-            if tok.value in ("import", "try", "catch", "throw", "break", "continue"):
+            if tok.value in ("import", "try", "catch", "throw", "break", "continue", "in"):
                 return tok.value
             return tok.value
         if tok.kind == "SYMBOL":
@@ -341,12 +341,12 @@ class Parser:
             else:
                 break
         while True:
-            op = self.current().value
+            op = self._canon(self.current())
             prec = PRECEDENCE.get(op, 0)
             if prec < min_prec: break
             op_tok = self.advance()
             right = self.expression(prec + 1)
-            left = Binary(left, op_tok.value, right, self._span(op_tok.line, op_tok.column))
+            left = Binary(left, op, right, self._span(op_tok.line, op_tok.column))
         return left
 
 

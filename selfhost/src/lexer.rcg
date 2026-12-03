@@ -105,6 +105,7 @@ fn lx_keyword_kind(word: string, lang: string) -> string {
     if (word == "balang") { return "THROW"; }
     if (word == "eureun") { return "BREAK"; }
     if (word == "tuluy") { return "CONTINUE"; }
+    if (word == "dina") { return "IN"; }
     if (word == "bener") { return "TRUE"; }
     if (word == "salah") { return "FALSE"; }
     if (word == "kosong") { return "NULL"; }

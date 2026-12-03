@@ -1,0 +1,17 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "CALL",
+          "main",
+          0
+        ]
+      ]
+    }
+  },
+  "entry": "main"
+}
