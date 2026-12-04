@@ -327,6 +327,13 @@ record vm_JValue {
     record_fields: map[string, vm_JValue];
 }
 
+record vm_Frame {
+    fn_name: string;
+    fn_code: list[vm_VMJNode];
+    locals: map[string, vm_JValue];
+    ret_ip: int;
+}
+
 fn vm_jv_int(v: int) -> vm_JValue {
     return vm_JValue { tag: "int", int_value: v, float_value: 0.0, bool_value: false, string_value: "", list_value: [], map_value: {}, record_name: "", record_fields: {} };
 }
@@ -391,11 +398,25 @@ fn vm_str_suffix(s: string, p: string) -> bool {
 // Error category
 // ---------------------------------------------------------------------------
 
+fn vm_lower(s: string) -> string {
+    let out: string = "";
+    let i: int = 0;
+    while (i < len(s)) {
+        let c: string = s[i];
+        if (c >= "A" && c <= "Z") {
+            out = out + chr(ord(c) + 32);
+        } else {
+            out = out + c;
+        }
+        i = i + 1;
+    }
+    return out;
+}
 fn vm_error_category(msg: string) -> string {
-    if (vm_contains(msg, "batas")) {
+    if (vm_contains(vm_lower(msg), "batas")) {
         return "RESOURCE_LIMIT";
     }
-    if (vm_contains(msg, "tidak tertangkap")) {
+    if (vm_contains(vm_lower(msg), "tidak tertangkap")) {
         return "UNCAUGHT_THROW";
     }
     return "RUNTIME_ERROR";
@@ -436,7 +457,49 @@ fn vm_format_string_quote(s: string) -> string {
     return "\"" + out + "\"";
 }
 
-fn vm_format_value(v: vm_JValue, depth: int) -> string {
+fn vm_quote_single(s: string) -> string {
+    let out: string = "";
+    let i: int = 0;
+    while (i < len(s)) {
+        let ch: string = s[i];
+        if (ch == "\\") {
+            out = out + "\\\\";
+        } else {
+            if (ch == "'") {
+                out = out + "\\'";
+            } else {
+                if (ch == "\n") {
+                    out = out + "\\n";
+                } else {
+                    if (ch == "\r") {
+                        out = out + "\\r";
+                    } else {
+                        if (ch == "\t") {
+                            out = out + "\\t";
+                        } else {
+                            out = out + ch;
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return "'" + out + "'";
+}
+
+fn vm_list_contains(lst: list[string], s: string) -> bool {
+    let i: int = 0;
+    while (i < len(lst)) {
+        if (lst[i] == s) {
+            return true;
+        }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn vm_format_value(v: vm_JValue, depth: int, open: list[string]) -> string {
     if (depth > 32) {
         if (v.tag == "list") {
             return "[...]";
@@ -459,23 +522,22 @@ fn vm_format_value(v: vm_JValue, depth: int) -> string {
         return "null";
     }
     if (v.tag == "string") {
-        return vm_format_string_quote(v.string_value);
+        if (depth == 0) {
+            return v.string_value;
+        }
+        return vm_quote_single(v.string_value);
     }
     if (v.tag == "int") {
         return str(v.int_value);
     }
     if (v.tag == "float") {
-        let f: float = v.float_value;
-        if (f == int(f)) {
-            return str(int(f));
-        }
-        return str(f);
+        return str(v.float_value);
     }
     if (v.tag == "list") {
         let entries_list: list[string] = [];
         let i_list: int = 0;
         while (i_list < len(v.list_value)) {
-            push(entries_list, vm_format_value(v.list_value[i_list], depth + 1));
+            push(entries_list, vm_format_value(v.list_value[i_list], depth + 1, open));
             i_list = i_list + 1;
         }
         return "[" + vm_join_list_str(entries_list) + "]";
@@ -486,25 +548,40 @@ fn vm_format_value(v: vm_JValue, depth: int) -> string {
         let i_map: int = 0;
         while (i_map < len(keys_map)) {
             let k_map: string = keys_map[i_map];
-            let entry: string = vm_format_string_quote(k_map) + ":" + vm_format_value(v.map_value[k_map], depth + 1);
+            let entry: string = vm_quote_single(k_map) + ": " + vm_format_value(v.map_value[k_map], depth + 1, open);
             push(entries_map, entry);
             i_map = i_map + 1;
         }
         return "{" + vm_join_list_str(entries_map) + "}";
     }
     if (v.tag == "record") {
+        if (vm_list_contains(open, v.record_name)) {
+            return "<cycle>";
+        }
+        push(open, v.record_name);
         let entries_record: list[string] = [];
         let keys_record: list[string] = keys(v.record_fields);
         let i_record: int = 0;
         while (i_record < len(keys_record)) {
             let k_record: string = keys_record[i_record];
-            let entry_rec: string = vm_format_string_quote(k_record) + ":" + vm_format_value(v.record_fields[k_record], depth + 1);
+            let entry_rec: string = vm_quote_single(k_record) + ": " + vm_format_value(v.record_fields[k_record], depth + 1, open);
             push(entries_record, entry_rec);
             i_record = i_record + 1;
         }
+        pop(open);
         return v.record_name + " {" + vm_join_list_str(entries_record) + "}";
     }
     return "...";
+}
+
+fn vm_join_empty(lst: list[string]) -> string {
+    let out: string = "";
+    let i: int = 0;
+    while (i < len(lst)) {
+        out = out + lst[i];
+        i = i + 1;
+    }
+    return out;
 }
 
 fn vm_join_list_str(lst: list[string]) -> string {
@@ -541,7 +618,20 @@ fn vm_vm_require_number(v: vm_JValue) -> float {
     throw "Operasi membutuhkan angka";
 }
 
+fn vm_vm_require_int(v: vm_JValue) -> int {
+    if (v.tag == "int") {
+        return v.int_value;
+    }
+    if (v.tag == "float") {
+        return int(v.float_value);
+    }
+    throw "Operasi membutuhkan angka";
+}
+
 fn vm_vm_binary(op: string, a: vm_JValue, b: vm_JValue) -> vm_JValue {
+    if (op == "ADD" && a.tag == "string" && b.tag == "string") {
+        return vm_jv_string(a.string_value + b.string_value);
+    }
     let va: float = vm_vm_require_number(a);
     let vb: float = vm_vm_require_number(b);
 
@@ -582,86 +672,109 @@ fn vm_vm_binary(op: string, a: vm_JValue, b: vm_JValue) -> vm_JValue {
     throw "Opcode tidak didukung: " + op;
 }
 
-fn vm_vm_binary_cmp(op: string, a: vm_JValue, b: vm_JValue) -> vm_JValue {
-    let va: float = vm_vm_require_number(a);
-    let vb: float = vm_vm_require_number(b);
-
-    if (op == "EQ") {
-        if (a.tag == b.tag) {
-            if (a.tag == "int") {
-                return vm_jv_bool(a.int_value == b.int_value);
-            }
-            if (a.tag == "float") {
-                return vm_jv_bool(a.float_value == b.float_value);
-            }
-            if (a.tag == "string") {
-                return vm_jv_bool(a.string_value == b.string_value);
-            }
-            if (a.tag == "bool") {
-                return vm_jv_bool(a.bool_value == b.bool_value);
-            }
+fn vm_records_equal(a: vm_JValue, b: vm_JValue) -> bool {
+    if (a.record_name != b.record_name) {
+        return false;
+    }
+    let ka: list[string] = keys(a.record_fields);
+    let kb: list[string] = keys(b.record_fields);
+    if (len(ka) != len(kb)) {
+        return false;
+    }
+    let ie_0: int = 0;
+    while (ie_0 < len(ka)) {
+        let kk: string = ka[ie_0];
+        if (!(kk in b.record_fields)) {
+            return false;
         }
+        let av: vm_JValue = a.record_fields[kk];
+        let bv: vm_JValue = b.record_fields[kk];
+        if (!vm_values_equal(av, bv)) {
+            return false;
+        }
+        ie_0 = ie_0 + 1;
+    }
+    return true;
+}
+
+fn vm_values_equal(a: vm_JValue, b: vm_JValue) -> bool {
+    if (a.tag != b.tag) {
         if (a.tag == "int" && b.tag == "float") {
-            return vm_jv_bool(a.int_value * 1.0 == b.float_value);
+            return a.int_value * 1.0 == b.float_value;
         }
         if (a.tag == "float" && b.tag == "int") {
-            return vm_jv_bool(a.float_value == b.int_value * 1.0);
+            return a.float_value == b.int_value * 1.0;
         }
-        return vm_jv_bool(false);
+        return false;
+    }
+    if (a.tag == "int") { return a.int_value == b.int_value; }
+    if (a.tag == "float") { return a.float_value == b.float_value; }
+    if (a.tag == "string") { return a.string_value == b.string_value; }
+    if (a.tag == "bool") { return a.bool_value == b.bool_value; }
+    if (a.tag == "null") { return true; }
+    if (a.tag == "record") { return vm_records_equal(a, b); }
+    if (a.tag == "list") {
+        if (len(a.list_value) != len(b.list_value)) { return false; }
+        let il_0: int = 0;
+        while (il_0 < len(a.list_value)) {
+            if (!vm_values_equal(a.list_value[il_0], b.list_value[il_0])) { return false; }
+            il_0 = il_0 + 1;
+        }
+        return true;
+    }
+    if (a.tag == "map") {
+        let km_0: list[string] = keys(a.map_value);
+        let km_1: list[string] = keys(b.map_value);
+        if (len(km_0) != len(km_1)) { return false; }
+        let im_0: int = 0;
+        while (im_0 < len(km_0)) {
+            let kkv: string = km_0[im_0];
+            if (!(kkv in b.map_value)) { return false; }
+            if (!vm_values_equal(a.map_value[kkv], b.map_value[kkv])) { return false; }
+            im_0 = im_0 + 1;
+        }
+        return true;
+    }
+    return false;
+}
+
+fn vm_vm_binary_cmp(op: string, a: vm_JValue, b: vm_JValue) -> vm_JValue {
+    if (op == "EQ") {
+        return vm_jv_bool(vm_values_equal(a, b));
     }
     if (op == "NE") {
-        if (a.tag == b.tag) {
-            if (a.tag == "int") {
-                return vm_jv_bool(a.int_value != b.int_value);
-            }
-            if (a.tag == "float") {
-                return vm_jv_bool(a.float_value != b.float_value);
-            }
-            if (a.tag == "string") {
-                return vm_jv_bool(a.string_value != b.string_value);
-            }
-            if (a.tag == "bool") {
-                return vm_jv_bool(a.bool_value != b.bool_value);
-            }
-        }
-        if (a.tag == "int" && b.tag == "float") {
-            return vm_jv_bool(a.int_value * 1.0 != b.float_value);
-        }
-        if (a.tag == "float" && b.tag == "int") {
-            return vm_jv_bool(a.float_value != b.int_value * 1.0);
-        }
-        return vm_jv_bool(true);
+        return vm_jv_bool(!vm_values_equal(a, b));
     }
     if (op == "LT") {
         if (a.tag == "string" && b.tag == "string") {
             return vm_jv_bool(a.string_value < b.string_value);
         }
-        let ra_lt: float = va;
-        let rb_lt: float = vb;
+        let ra_lt: float = vm_vm_require_number(a);
+        let rb_lt: float = vm_vm_require_number(b);
         return vm_jv_bool(ra_lt < rb_lt);
     }
     if (op == "LE") {
         if (a.tag == "string" && b.tag == "string") {
             return vm_jv_bool(a.string_value <= b.string_value);
         }
-        let ra_le: float = va;
-        let rb_le: float = vb;
+        let ra_le: float = vm_vm_require_number(a);
+        let rb_le: float = vm_vm_require_number(b);
         return vm_jv_bool(ra_le <= rb_le);
     }
     if (op == "GT") {
         if (a.tag == "string" && b.tag == "string") {
             return vm_jv_bool(a.string_value > b.string_value);
         }
-        let ra_gt: float = va;
-        let rb_gt: float = vb;
+        let ra_gt: float = vm_vm_require_number(a);
+        let rb_gt: float = vm_vm_require_number(b);
         return vm_jv_bool(ra_gt > rb_gt);
     }
     if (op == "GE") {
         if (a.tag == "string" && b.tag == "string") {
             return vm_jv_bool(a.string_value >= b.string_value);
         }
-        let ra_ge: float = va;
-        let rb_ge: float = vb;
+        let ra_ge: float = vm_vm_require_number(a);
+        let rb_ge: float = vm_vm_require_number(b);
         return vm_jv_bool(ra_ge >= rb_ge);
     }
     if (op == "AND") {
@@ -680,11 +793,66 @@ fn vm_vm_binary_cmp(op: string, a: vm_JValue, b: vm_JValue) -> vm_JValue {
     throw "Opcode tidak didukung: " + op;
 }
 
+fn vm_known_op(op: string) -> bool {
+    if (op == "PUSH") { return true; }
+    if (op == "LOAD") { return true; }
+    if (op == "STORE") { return true; }
+    if (op == "POP") { return true; }
+    if (op == "ADD") { return true; }
+    if (op == "SUB") { return true; }
+    if (op == "MUL") { return true; }
+    if (op == "DIV") { return true; }
+    if (op == "MOD") { return true; }
+    if (op == "EQ") { return true; }
+    if (op == "NE") { return true; }
+    if (op == "LT") { return true; }
+    if (op == "LE") { return true; }
+    if (op == "GT") { return true; }
+    if (op == "GE") { return true; }
+    if (op == "AND") { return true; }
+    if (op == "OR") { return true; }
+    if (op == "NOT") { return true; }
+    if (op == "NEG") { return true; }
+    if (op == "CALL") { return true; }
+    if (op == "RETURN") { return true; }
+    if (op == "PRINT") { return true; }
+    if (op == "JUMP") { return true; }
+    if (op == "JUMP_IF_FALSE") { return true; }
+    if (op == "MAKE_LIST") { return true; }
+    if (op == "MAKE_MAP") { return true; }
+    if (op == "MAKE_RECORD") { return true; }
+    if (op == "GET_FIELD") { return true; }
+    if (op == "SET_FIELD") { return true; }
+    if (op == "LIST_GET") { return true; }
+    if (op == "LIST_SET") { return true; }
+    if (op == "MAP_GET") { return true; }
+    if (op == "MAP_SET") { return true; }
+    if (op == "STRING_GET") { return true; }
+    if (op == "BREAK") { return true; }
+    if (op == "CONTINUE") { return true; }
+    if (op == "SETUP_TRY") { return true; }
+    if (op == "POP_TRY") { return true; }
+    if (op == "THROW") { return true; }
+    return false;
+}
+
 fn vm_vm_pop_stack(stack: list[vm_JValue]) -> vm_JValue {
     if (len(stack) == 0) {
         throw "Stack underflow";
     }
-    return stack[len(stack) - 1];
+    return pop(stack);
+}
+
+fn vm_is_digits_text(s: string) -> bool {
+    let i: int = 0;
+    while (i < len(s)) {
+        let c: string = s[i];
+        if (c < "0" || c > "9") {
+            return false;
+        }
+        i = i + 1;
+    }
+    return true;
 }
 
 fn vm_parse_float(text: string) -> float {
@@ -764,38 +932,43 @@ fn vm_float_is_int64(v: float) -> bool {
 }
 
 // Main VM execute function - using ONLY flat if/else, NO else if
-fn vm_vm_execute(ir_json: string, max_steps: int, max_depth: int, max_units: int) -> string {
+// Raw runner: parses + runs, returns the OK JSON, or throws on any error.
+fn vm_vm_execute_raw(ir_json: string, max_steps: int, max_depth: int, max_units: int) -> string {
     // Parse IR JSON
     let p: vm_VMJParse = vm_VMJParse { text: ir_json, i: 0 };
     let ast: vm_VMJNode = vm_js_value(p);
 
     // Basic validation - separate early-return ifs (no else if chains)
     if (ast.tag != "obj") {
-        return "{\"stdout\":\"\",\"errorCategory\":\"IR_FORMAT_ERROR\"}";
+        return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
     }
     if (!vm_js_has(ast, "entry")) {
-        return "{\"stdout\":\"\",\"errorCategory\":\"IR_FORMAT_ERROR\"}";
+        return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
     }
     if (!vm_js_has(ast, "format")) {
-        return "{\"stdout\":\"\",\"errorCategory\":\"IR_FORMAT_ERROR\"}";
+        return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
     }
     if (!vm_js_has(ast, "version")) {
-        return "{\"stdout\":\"\",\"errorCategory\":\"IR_FORMAT_ERROR\"}";
+        return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
+    }
+    let ver: string = vm_js_text(vm_js_get(ast, "version"));
+    if (ver != "0.1" && ver != "0.2") {
+        return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
     }
     if (!vm_js_has(ast, "functions")) {
-        return "{\"stdout\":\"\",\"errorCategory\":\"IR_FORMAT_ERROR\"}";
+        return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
     }
 
     let entry_name: string = vm_js_text(vm_js_get(ast, "entry"));
     let fmt: string = vm_js_text(vm_js_get(ast, "format"));
 
     if (fmt != "RANCAGE-IR") {
-        return "{\"stdout\":\"\",\"errorCategory\":\"IR_FORMAT_ERROR\"}";
+        return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
     }
 
     let funcs: vm_VMJNode = vm_js_get(ast, "functions");
     if (!vm_js_has(funcs, entry_name)) {
-        return "{\"stdout\":\"\",\"errorCategory\":\"IR_FORMAT_ERROR\"}";
+        return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
     }
 
     let fn_meta: vm_VMJNode = vm_js_get(funcs, entry_name);
@@ -809,53 +982,78 @@ fn vm_vm_execute(ir_json: string, max_steps: int, max_depth: int, max_units: int
         return "{\"stdout\":\"\",\"errorCategory\":\"RUNTIME_ERROR\"}";
     }
 
-    // Initialize VM state
-    let state_locs: map[string, vm_JValue] = {};
+    // Initialize VM state - frames: top frame is the current executing one.
     let stack: list[vm_JValue] = [];
-    let ip: int = 0;
+    let frames: list[vm_Frame] = [];
     let steps: int = 0;
     let stdout_buf: list[string] = [];
     let handlers: list[int] = [];
-
-    // Execute code - using ONLY flat if statements per opcode, NO else if chains
-let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
+    let handler_frames: list[int] = [];
     let skip_inc: bool = false;
+    let done_flag: bool = false;
+    let vm_ip: int = 0;
+    let state_locs: map[string, vm_JValue] = {};
 
-    while (ip < len(code) && steps < max_steps) {
+    let entry_code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
+    let entry_params: list[vm_VMJNode] = vm_js_get(fn_meta, "params").items;
+    let entry_pcount: int = len(entry_params);
+    if (entry_pcount > 0) {
+        throw "Fungsi main tidak boleh memiliki parameter";
+    }
+    push(frames, vm_Frame { fn_name: entry_name, fn_code: entry_code, locals: state_locs, ret_ip: 0 });
+
+    while (!done_flag && steps < max_steps) {
         steps = steps + 1;
+
+        if (len(frames) > max_depth) {
+            throw "Batas kedalaman pemanggilan fungsi terlampaui";
+        }
 
         if (steps > max_steps) {
             throw "Batas instruksi program terlampaui";
         }
 
-        let ins: vm_VMJNode = code[ip];
+        let cur_frame: vm_Frame = frames[len(frames) - 1];
+        let code: list[vm_VMJNode] = cur_frame.fn_code;
+        if (vm_ip < 0 || vm_ip >= len(code)) {
+            throw "Indeks instruksi di luar jangkauan";
+        }
+        let ins: vm_VMJNode = code[vm_ip];
         skip_inc = false;
 
         if (len(ins.items) > 0) {
             let op: string = vm_js_text(ins.items[0]);
 
+            if (!vm_known_op(op)) {
+                throw "Instruksi tidak dikenal dalam fungsi '" + cur_frame.fn_name + "'";
+            }
+
             // PUSH - using nested else { if } NOT else if
             if (op == "PUSH") {
                 if (len(ins.items) >= 2) {
-                    let val_str: string = vm_js_text(ins.items[1]);
-                    if (val_str == "null") {
-                        push(stack, vm_jv_null());
+                    let lit_node: vm_VMJNode = ins.items[1];
+                    let val_str: string = vm_js_text(lit_node);
+                    if (lit_node.tag == "str") {
+                        push(stack, vm_jv_string(val_str));
                     } else {
-                        if (val_str == "true") {
-                            push(stack, vm_jv_bool(true));
+                        if (lit_node.tag == "null" || val_str == "null") {
+                            push(stack, vm_jv_null());
                         } else {
-                            if (val_str == "false") {
-                                push(stack, vm_jv_bool(false));
+                            if (val_str == "true") {
+                                push(stack, vm_jv_bool(true));
                             } else {
-                                if (vm_str_prefix(val_str, "\"") && vm_str_suffix(val_str, "\"")) {
-                                    let inner: string = vm_slice(val_str, 1, len(val_str) - 2);
-                                    push(stack, vm_jv_string(inner));
+                                if (val_str == "false") {
+                                    push(stack, vm_jv_bool(false));
                                 } else {
                                     let as_float: float = vm_parse_float(val_str);
-                                    if (vm_float_is_int64(as_float)) {
-                                        push(stack, vm_jv_int(int(as_float)));
+                                    if (vm_is_digits_text(val_str) && (len(val_str) > 19 || (len(val_str) == 19 && val_str > "9223372036854775807"))) {
+                                        throw "Batas bilangan bulat di luar jangkauan";
                                     } else {
-                                        push(stack, vm_jv_float(as_float));
+                                        if (lit_node.tag == "int") {
+                                            push(stack, vm_jv_int(int(as_float)));
+                                        } else {
+                                            push(stack, vm_jv_float(as_float));
+                                        }
                                     }
                                 }
                             }
@@ -898,7 +1096,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
             }
 
             // EQ/NE/LT/LE/GT/GE
-            if (op == "EQ" || op == "NE" || op == "LT" || op == "LE" || op == "GT" || op == "GE") {
+            if (op == "EQ" || op == "NE" || op == "LT" || op == "LE" || op == "GT" || op == "GE" || op == "AND" || op == "OR") {
                 if (len(stack) >= 2) {
                     let b_1: vm_JValue = vm_vm_pop_stack(stack);
                     let a_1: vm_JValue = vm_vm_pop_stack(stack);
@@ -929,10 +1127,14 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
                     if (a_3.tag == "int" || a_3.tag == "float") {
                         let av: float = vm_vm_require_number(a_3);
                         let neg_result: float = -av;
-                        if (vm_float_is_int64(neg_result)) {
-                            push(stack, vm_jv_int(int(neg_result)));
-                        } else {
+                        if (neg_result == 0.0) {
                             push(stack, vm_jv_float(neg_result));
+                        } else {
+                            if (vm_float_is_int64(neg_result)) {
+                                push(stack, vm_jv_int(int(neg_result)));
+                            } else {
+                                push(stack, vm_jv_float(neg_result));
+                            }
                         }
                     } else {
                         throw "Operator - membutuhkan angka";
@@ -987,7 +1189,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
                     } else {
                         if (callee == "print") {
                             if (len(call_args_rev) >= 1) {
-                                let formatted_0: string = vm_format_value(call_args_rev[0], 0);
+                                let formatted_0: string = vm_format_value(call_args_rev[0], 0, []);
                                 push(stdout_buf, formatted_0);
                             }
                         } else {
@@ -1008,9 +1210,9 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
                                         let lst_1: vm_JValue = call_args_rev[0];
                                         if (lst_1.tag == "list" && len(lst_1.list_value) > 0) {
                                             let last_idx: int = len(lst_1.list_value) - 1;
-                                            push(stack, lst_1.list_value[last_idx]);
-                                            // Note: can't actually pop from nested list easily
-                                            push(stack, vm_jv_null());
+                                            let last_val: vm_JValue = lst_1.list_value[last_idx];
+                                            pop(lst_1.list_value);
+                                            push(stack, last_val);
                                         } else {
                                             push(stack, vm_jv_null());
                                         }
@@ -1036,15 +1238,16 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
                                                 }
                                             }
                                         } else {
-                                            if (callee == "vm_slice") {
+                                            if (callee == "slice") {
                                                 if (len(call_args_rev) >= 3) {
                                                     let s_1: vm_JValue = call_args_rev[0];
                                                     let start: vm_JValue = call_args_rev[1];
-                                                    let end: vm_JValue = call_args_rev[2];
-                                                    if (s_1.tag == "string" && start.tag == "int" && end.tag == "int") {
+                                                    let slen: vm_JValue = call_args_rev[2];
+                                                    if (s_1.tag == "string" && start.tag == "int" && slen.tag == "int") {
                                                         let st: int = start.int_value;
-                                                        let en: int = end.int_value;
+                                                        let sl: int = slen.int_value;
                                                         if (st < 0) { st = 0; }
+                                                        let en: int = st + sl;
                                                         if (en > len(s_1.string_value)) { en = len(s_1.string_value); }
                                                         if (st < en) {
                                                             let result: string = "";
@@ -1083,15 +1286,18 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
                                                             let k_2: vm_JValue = call_args_rev[1];
                                                             if (m_1.tag == "map" && k_2.tag == "string") {
                                                                 if (k_2.string_value in m_1.map_value) {
-                                                                    // Remove key
+                                                                    map_remove(m_1.map_value, k_2.string_value);
+                                                                    push(stack, vm_jv_bool(true));
+                                                                } else {
+                                                                    push(stack, vm_jv_bool(false));
                                                                 }
                                                             }
-                                                            push(stack, vm_jv_null());
+
                                                         }
                                                     } else {
                                                         if (callee == "str") {
                                                             if (len(call_args_rev) >= 1) {
-                                                                let formatted_1: string = vm_format_value(call_args_rev[0], 0);
+                                                                let formatted_1: string = vm_format_value(call_args_rev[0], 0, []);
                                                                 push(stack, vm_jv_string(formatted_1));
                                                             }
                                                         } else {
@@ -1123,14 +1329,36 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
                                                                                 if (v.tag == "int") {
                                                                                     push(stack, v);
                                                                                 } else {
-                                                                                    push(stack, vm_jv_int(0));
+                                                                                    if (v.tag == "bool") {
+                                                                                        push(stack, vm_jv_int(int(v.bool_value)));
+                                                                                    } else {
+                                                                                        push(stack, vm_jv_int(0));
+                                                                                    }
                                                                                 }
                                                                             }
                                                                         }
                                                                     }
                                                                 } else {
-                                                                    // User function fallback
-                                                                    // For now, just return; in full impl would dispatch to user function
+                                                                    if (vm_js_has(funcs, callee)) {
+                                                                        let tgt_fn: vm_VMJNode = vm_js_get(funcs, callee);
+                                                                        let t_params: list[vm_VMJNode] = vm_js_get(tgt_fn, "params").items;
+                                                                        let t_code: list[vm_VMJNode] = vm_js_get(tgt_fn, "code").items;
+                                                                        if (len(t_params) != argc) {
+                                                                            throw "Arity pemanggilan fungsi '" + callee + "' tidak valid: diharapkan " + str(len(t_params)) + ", menerima " + str(argc);
+                                                                        }
+                                                                        let new_locs: map[string, vm_JValue] = {};
+                                                                        let pi_0: int = 0;
+                                                                        while (pi_0 < argc) {
+                                                                            new_locs[vm_js_text(t_params[pi_0])] = call_args_rev[pi_0];
+                                                                            pi_0 = pi_0 + 1;
+                                                                        }
+                                                                        push(frames, vm_Frame { fn_name: callee, fn_code: t_code, locals: new_locs, ret_ip: vm_ip });
+                                                                        state_locs = new_locs;
+                                                                        vm_ip = 0;
+                                                                        skip_inc = true;
+                                                                    } else {
+                                                                        throw "Fungsi bytecode tidak ditemukan: " + callee;
+                                                                    }
                                                                 }
                                                             }
                                                         }
@@ -1148,14 +1376,34 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 
             // RETURN
             if (op == "RETURN") {
-                break;
+                let ret_val: vm_JValue = vm_jv_null();
+                if (len(stack) > 0) {
+                    ret_val = vm_vm_pop_stack(stack);
+                }
+                if (len(frames) == 1) {
+                    done_flag = true;
+                } else {
+                    let _return_ip: int = frames[len(frames) - 1].ret_ip;
+                    pop(frames);
+                    state_locs = frames[len(frames) - 1].locals;
+                    vm_ip = _return_ip + 1;
+                    push(stack, ret_val);
+                }
+                skip_inc = true;
+            }
+
+            // POP
+            if (op == "POP") {
+                if (len(stack) >= 1) {
+                    vm_vm_pop_stack(stack);
+                }
             }
 
             // PRINT
             if (op == "PRINT") {
                 if (len(stack) > 0) {
                     let val_1: vm_JValue = vm_vm_pop_stack(stack);
-                    let formatted_2: string = vm_format_value(val_1, 0);
+                    let formatted_2: string = vm_format_value(val_1, 0, []);
                     push(stdout_buf, formatted_2);
                 }
             }
@@ -1164,7 +1412,10 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
             if (op == "JUMP") {
                 if (len(ins.items) >= 2) {
                     let target_0: int = int(vm_js_text(ins.items[1]));
-                    ip = target_0;
+                    if (target_0 == vm_ip) {
+                        steps = max_steps;
+                    }
+                    vm_ip = target_0;
                     skip_inc = true;
                 }
             }
@@ -1177,7 +1428,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
                         if (!cond.bool_value) {
                             if (len(ins.items) >= 2) {
                                 let target_1: int = int(vm_js_text(ins.items[1]));
-                                ip = target_1;
+                                vm_ip = target_1;
                                 skip_inc = true;
                             }
                         }
@@ -1248,9 +1499,34 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 
             // MAKE_RECORD
             if (op == "MAKE_RECORD") {
-                if (len(ins.items) >= 2) {
+                if (len(ins.items) >= 3) {
                     let rec_name: string = vm_js_text(ins.items[1]);
-                    push(stack, vm_jv_record(rec_name, {}));
+                    let field_list: vm_VMJNode = ins.items[2];
+                    let nrec: int = len(field_list.items);
+                    if (len(stack) >= nrec) {
+                        let vals_rec: list[vm_JValue] = [];
+                        let kr_0: int = 0;
+                        while (kr_0 < nrec) {
+                            push(vals_rec, vm_vm_pop_stack(stack));
+                            kr_0 = kr_0 + 1;
+                        }
+                        let vals_rev: list[vm_JValue] = [];
+                        let vr_0: int = len(vals_rec) - 1;
+                        while (vr_0 >= 0) {
+                            push(vals_rev, vals_rec[vr_0]);
+                            vr_0 = vr_0 - 1;
+                        }
+                        let rec_fields: map[string, vm_JValue] = {};
+                        let fr_0: int = 0;
+                        while (fr_0 < nrec) {
+                            let fname: string = vm_js_text(field_list.items[fr_0]);
+                            rec_fields[fname] = vals_rev[fr_0];
+                            fr_0 = fr_0 + 1;
+                        }
+                        push(stack, vm_jv_record(rec_name, rec_fields));
+                    } else {
+                        throw "Stack underflow pada MAKE_RECORD";
+                    }
                 }
             }
 
@@ -1292,7 +1568,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 
             // LIST_GET
             if (op == "LIST_GET") {
-                if (len(ins.items) >= 2 && len(stack) >= 2) {
+                if (len(ins.items) >= 1 && len(stack) >= 2) {
                     let index_0: vm_JValue = vm_vm_pop_stack(stack);
                     let target_4: vm_JValue = vm_vm_pop_stack(stack);
                     if (target_4.tag == "list") {
@@ -1314,7 +1590,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 
             // LIST_SET
             if (op == "LIST_SET") {
-                if (len(ins.items) >= 2 && len(stack) >= 3) {
+                if (len(ins.items) >= 1 && len(stack) >= 3) {
                     let value_1: vm_JValue = vm_vm_pop_stack(stack);
                     let index_1: vm_JValue = vm_vm_pop_stack(stack);
                     let target_5: vm_JValue = vm_vm_pop_stack(stack);
@@ -1338,7 +1614,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 
             // MAP_GET
             if (op == "MAP_GET") {
-                if (len(ins.items) >= 2 && len(stack) >= 2) {
+                if (len(ins.items) >= 1 && len(stack) >= 2) {
                     let key_0: vm_JValue = vm_vm_pop_stack(stack);
                     let target_6: vm_JValue = vm_vm_pop_stack(stack);
                     if (key_0.tag == "string") {
@@ -1368,7 +1644,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 
             // MAP_SET
             if (op == "MAP_SET") {
-                if (len(ins.items) >= 2 && len(stack) >= 3) {
+                if (len(ins.items) >= 1 && len(stack) >= 3) {
                     let value_2: vm_JValue = vm_vm_pop_stack(stack);
                     let key_1: vm_JValue = vm_vm_pop_stack(stack);
                     let target_7: vm_JValue = vm_vm_pop_stack(stack);
@@ -1392,7 +1668,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 
             // STRING_GET
             if (op == "STRING_GET") {
-                if (len(ins.items) >= 2 && len(stack) >= 2) {
+                if (len(ins.items) >= 1 && len(stack) >= 2) {
                     let index_2: vm_JValue = vm_vm_pop_stack(stack);
                     let target_8: vm_JValue = vm_vm_pop_stack(stack);
                     if (target_8.tag == "string") {
@@ -1415,12 +1691,22 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 
             // BREAK/CONTINUE
             if (op == "BREAK" || op == "CONTINUE") {
-                break;
+                if (len(ins.items) >= 2) {
+                    vm_ip = int(vm_js_text(ins.items[1]));
+                    skip_inc = true;
+                }
             }
 
-            // SETUP_TRY
+            // SETUP_TRY - record (target_pc) so THROW can resume at handler.
+            // handler target must be stored; the reference stores (target, stacklen).
             if (op == "SETUP_TRY") {
-                push(handlers, ip);
+                if (len(ins.items) >= 2) {
+                    let try_target: int = int(vm_js_text(ins.items[1]));
+                    push(handlers, try_target);
+                    push(handler_frames, len(frames));
+                } else {
+                    throw "Operand SETUP_TRY tidak valid";
+                }
             }
 
             // POP_TRY
@@ -1428,14 +1714,32 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
                 if (len(handlers) > 0) {
                     pop(handlers);
                 }
+                if (len(handler_frames) > 0) {
+                    pop(handler_frames);
+                }
             }
 
             // THROW
             if (op == "THROW") {
                 if (len(stack) >= 1) {
                     let thrown: vm_JValue = vm_vm_pop_stack(stack);
-                    let msg: string = vm_format_value(thrown, 0);
-                    throw msg;
+                    if (len(handlers) > 0) {
+                        let resume_at: int = pop(handlers);
+                        let depth_at: int = 1;
+                        if (len(handler_frames) > 0) {
+                            depth_at = pop(handler_frames);
+                        }
+                        while (len(frames) > depth_at) {
+                            pop(frames);
+                        }
+                        state_locs = frames[len(frames) - 1].locals;
+                        push(stack, thrown);
+                        vm_ip = resume_at;
+                        skip_inc = true;
+                    } else {
+                        let msg0: string = vm_format_value(thrown, 0, []);
+                        throw "Kesalahan tidak tertangkap (uncaught throw): " + msg0;
+                    }
                 } else {
                     throw "Stack underflow pada THROW";
                 }
@@ -1443,7 +1747,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
         }
 
         if (!skip_inc) {
-            ip = ip + 1;
+            vm_ip = vm_ip + 1;
         }
     }
 
@@ -1452,7 +1756,7 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
         throw "Batas instruksi program terlampaui";
     }
 
-    let stdout: string = vm_join_list_str(stdout_buf);
+    let stdout: string = vm_join_empty(stdout_buf);
     let escaped: string = "";
     let i_1: int = 0;
     while (i_1 < len(stdout)) {
@@ -1486,6 +1790,21 @@ let code: list[vm_VMJNode] = vm_js_get(fn_meta, "code").items;
 // ---------------------------------------------------------------------------
 // Stage S6 entry point
 // ---------------------------------------------------------------------------
+
+fn vm_error_json(msg: string) -> string {
+    let cat: string = vm_error_category(msg);
+    return "{\"stdout\":\"\",\"errorCategory\":\"" + cat + "\"}";
+}
+
+// Public entry: try/catch wrapper that maps any runtime throw to a JSON
+// errorCategory (RESOURCE_LIMIT / UNCAUGHT_THROW / RUNTIME_ERROR).
+fn vm_vm_execute(ir_json: string, max_steps: int, max_depth: int, max_units: int) -> string {
+    try {
+        return vm_vm_execute_raw(ir_json, max_steps, max_depth, max_units);
+    } catch (err: string) {
+        return vm_error_json(err);
+    }
+}
 
 fn run_ir(ir: string, steps: int, depth: int, units: int) -> string {
     return vm_vm_execute(ir, steps, depth, units);

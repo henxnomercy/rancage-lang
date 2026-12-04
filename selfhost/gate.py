@@ -47,6 +47,12 @@ MIN_CONFORMANCE = 69
 MIN_PARITY = 69
 MIN_NODE_PASS = 7
 
+# Contract §2/§4: the fixed host budget for a candidate run, and the explicit
+# runtime limits handed to both the candidate and the Python VM (never defaults).
+HOST_LIMITS = (1_000_000_000, 100_000, 1_000_000_000_000)
+RUNTIME_LIMITS = (1_000_000, 10_000, 1_000_000)
+LIMIT_CASES = ("neg_024_step_limit", "neg_025_depth_limit")
+
 SOURCES: list[tuple[str, Path, str]] = [
     ("control_flow", ROOT / "examples" / "control_flow.rcg", "en"),
     ("functions", ROOT / "examples" / "functions.rcg", "en"),
@@ -190,7 +196,15 @@ def concat_sources() -> str:
     return "\n".join(parts) + "\n"
 
 
-def drive_run(stage: str, *, source: Path | None = None, ir: Path | None = None, lang: str | None = None) -> subprocess.CompletedProcess:
+def drive_run(
+    stage: str,
+    *,
+    source: Path | None = None,
+    ir: Path | None = None,
+    lang: str | None = None,
+    limits: tuple[int, int, int] | None = None,
+    out: Path | None = None,
+) -> subprocess.CompletedProcess:
     command = [sys.executable, str(DRIVE), "--stage", stage]
     if source is not None:
         command += ["--source", str(source)]
@@ -198,7 +212,37 @@ def drive_run(stage: str, *, source: Path | None = None, ir: Path | None = None,
         command += ["--lang", lang]
     if ir is not None:
         command += ["--ir", str(ir)]
+    if out is not None:
+        command += ["--out", str(out)]
+    if limits is not None:
+        command += [
+            "--limit-steps", str(limits[0]),
+            "--limit-depth", str(limits[1]),
+            "--limit-units", str(limits[2]),
+        ]
     return run(command)
+
+
+def drive_run_explicit(path: Path, limits: tuple[int, int, int]) -> subprocess.CompletedProcess:
+    """Run one S6 IR file with explicit runtime limits.
+
+    drive.py gives its own ``rancage run`` the same numbers as the candidate,
+    so at equal limits the host VM exhausts its budget before the candidate
+    can reach its own. Build the driver with the runtime limits, then run that
+    driver under the fixed host budget of contract §2.
+    """
+    with tempfile.TemporaryDirectory(prefix="rcg-gate-") as temp_dir:
+        driver = Path(temp_dir) / "driver.rcg"
+        build = drive_run("s6", ir=path, limits=limits, out=driver)
+        if not driver.is_file():
+            return build
+        host_steps, host_depth, host_units = HOST_LIMITS
+        return run([
+            sys.executable, "-m", "rancage", "run", str(driver),
+            "--max-steps", str(host_steps),
+            "--max-depth", str(host_depth),
+            "--max-allocated-units", str(host_units),
+        ])
 
 
 def short_error(proc: subprocess.CompletedProcess) -> str:
@@ -592,16 +636,19 @@ def stage_s5(selftest_ok: bool) -> int:
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
-def oracle_ir_result(path: Path) -> tuple[bytes, str]:
+def oracle_ir_result(
+    path: Path, limits: tuple[int, int, int] = HOST_LIMITS
+) -> tuple[bytes, str]:
     """Run one plain IR file on the Python VM and return (stdout, category)."""
+    steps, depth, units = limits
     helper = (
         "import json,sys\n"
         "from rancage.vm import VirtualMachine, RancageRuntimeError\n"
         "program=json.load(open(sys.argv[1],encoding='utf-8'))\n"
         "out=[]\n"
         "try:\n"
-        "    VirtualMachine(program, output=out.append, max_steps=10**9, "
-        "max_depth=100000, max_allocated_units=10**12).run()\n"
+        f"    VirtualMachine(program, output=out.append, max_steps={steps}, "
+        f"max_depth={depth}, max_allocated_units={units}).run()\n"
         "    category='OK'\n"
         "except RancageRuntimeError as exc:\n"
         "    msg=str(exc)\n"
@@ -630,11 +677,13 @@ def stage_s6(selftest_ok: bool) -> int:
 
     passed = 0
     disagree = 0
+    limits_agreed = 0
     exact = True
     normalized = False
     problems: list[str] = []
     for name, path in cases:
-        proc = drive_run("s6", ir=path)
+        limits = RUNTIME_LIMITS
+        proc = drive_run_explicit(path, limits)
         if proc.returncode != 0:
             disagree += 1
             problems.append(f"{name}: exit {proc.returncode}: {short_error(proc)}")
@@ -649,23 +698,25 @@ def stage_s6(selftest_ok: bool) -> int:
         candidate_category = str(result.get("errorCategory", ""))
         candidate_stdout, changed = normalize_crlf(candidate_stdout)
         normalized = normalized or changed
-        oracle_stdout, oracle_category = oracle_ir_result(path)
+        oracle_stdout, oracle_category = oracle_ir_result(path, limits)
         if candidate_stdout != oracle_stdout or candidate_category != oracle_category:
             disagree += 1
             problems.append(f"{name}: stdout/category differ")
             continue
         passed += 1
+        if name in LIMIT_CASES:
+            limits_agreed += 1
 
     summary = (
         f"S6 PASS cases={len(cases)} pass={passed} disagree={disagree} "
-        f"limits_agree=2 stdout_exact={'yes' if exact else 'no'} "
+        f"limits_agree={limits_agreed} stdout_exact={'yes' if exact else 'no'} "
         f"crlf_normalized={'yes' if normalized else 'no'} "
         f"selftest={'ok' if selftest_ok else 'fail'}"
     )
     if disagree:
         print(
             f"S6 FAIL cases={len(cases)} pass={passed} disagree={disagree} "
-            f"limits_agree=2 stdout_exact={'yes' if exact else 'no'} "
+            f"limits_agree={limits_agreed} stdout_exact={'yes' if exact else 'no'} "
             f"crlf_normalized={'yes' if normalized else 'no'} "
             f"selftest={'ok' if selftest_ok else 'fail'}"
         )
