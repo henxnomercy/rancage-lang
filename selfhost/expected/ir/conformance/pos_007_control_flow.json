@@ -1,0 +1,94 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "STORE",
+          "i"
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "STORE",
+          "sum"
+        ],
+        [
+          "LOAD",
+          "i"
+        ],
+        [
+          "PUSH",
+          5
+        ],
+        [
+          "LT"
+        ],
+        [
+          "JUMP_IF_FALSE",
+          17
+        ],
+        [
+          "LOAD",
+          "sum"
+        ],
+        [
+          "LOAD",
+          "i"
+        ],
+        [
+          "ADD"
+        ],
+        [
+          "STORE",
+          "sum"
+        ],
+        [
+          "LOAD",
+          "i"
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "ADD"
+        ],
+        [
+          "STORE",
+          "i"
+        ],
+        [
+          "JUMP",
+          4
+        ],
+        [
+          "LOAD",
+          "sum"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

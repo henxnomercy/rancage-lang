@@ -659,6 +659,9 @@ def main(argv: list[str] | None = None) -> int:
     if argv[0] in ("-h", "--help"):
         sys.stdout.write(usage_text())
         return 0
+    if argv[0] == "--version":
+        sys.stdout.write(f"RANCAGE {__version__}\n")
+        return 0
 
     parser = build_parser()
     if argv[0] not in _COMMANDS:

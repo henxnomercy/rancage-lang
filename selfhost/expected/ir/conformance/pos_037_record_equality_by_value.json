@@ -1,0 +1,160 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "module": "main",
+  "entry": "main",
+  "records": {
+    "Point": {
+      "fields": [
+        {
+          "name": "x",
+          "type": "int"
+        },
+        {
+          "name": "y",
+          "type": "int"
+        }
+      ]
+    }
+  },
+  "functions": {
+    "main": {
+      "params": [],
+      "param_types": [],
+      "return_type": "int",
+      "code": [
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "PUSH",
+          2
+        ],
+        [
+          "MAKE_RECORD",
+          "Point",
+          [
+            "x",
+            "y"
+          ]
+        ],
+        [
+          "STORE",
+          "a"
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "PUSH",
+          2
+        ],
+        [
+          "MAKE_RECORD",
+          "Point",
+          [
+            "x",
+            "y"
+          ]
+        ],
+        [
+          "STORE",
+          "b"
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "PUSH",
+          3
+        ],
+        [
+          "MAKE_RECORD",
+          "Point",
+          [
+            "x",
+            "y"
+          ]
+        ],
+        [
+          "STORE",
+          "c"
+        ],
+        [
+          "LOAD",
+          "a"
+        ],
+        [
+          "LOAD",
+          "b"
+        ],
+        [
+          "EQ"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "LOAD",
+          "a"
+        ],
+        [
+          "LOAD",
+          "b"
+        ],
+        [
+          "NE"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "LOAD",
+          "a"
+        ],
+        [
+          "LOAD",
+          "c"
+        ],
+        [
+          "EQ"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "RETURN"
+        ],
+        [
+          "PUSH",
+          null
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  }
+}

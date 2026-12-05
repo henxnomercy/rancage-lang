@@ -1,0 +1,1 @@
+{"entry":"main","format":"RANCAGE-IR","functions":{"main":{"code":[["PUSH","Hello from RANCAGE"],["STORE","greeting"],["LOAD","greeting"],["CALL","print",1],["POP"],["PUSH","RANCAGE v0.1 is running."],["CALL","print",1],["POP"],["PUSH",0],["RETURN"],["PUSH",null],["RETURN"]],"param_types":[],"params":[],"return_type":"int"}},"module":"hello","records":{},"version":"0.2"}

@@ -1,0 +1,1780 @@
+// RANCAGE self-hosted type checker + canonical IR emitter (S4/S5).
+// No module, no import, no main. Depends on lexer.rcg and parser.rcg.
+// ASCII only. Port of src/rancage/typesys.py, compiler.py and dump.py.
+//
+// Entry point for the host: ir_dump(source, lang) -> canonical IR JSON text
+// (no trailing newline; the host's print supplies the single LF). A rejected
+// program returns "ERROR:<message>" so drive.py can emit the Error: line.
+
+// ---------------------------------------------------------------------------
+// Generic JSON tree. The canonical AST is re-read because RANCAGE has no
+// sum/any type: one record covers every JSON value.
+// ---------------------------------------------------------------------------
+
+record JNode {
+    tag: string;
+    raw: string;
+    items: list[JNode];
+    keys: list[string];
+    it: string;
+}
+
+record JParse {
+    text: string;
+    i: int;
+}
+
+fn js_node(tag: string, raw: string) -> JNode {
+    return JNode { tag: tag, raw: raw, items: [], keys: [], it: "" };
+}
+
+fn js_null() -> JNode {
+    return JNode { tag: "null", raw: "", items: [], keys: [], it: "" };
+}
+
+fn js_peek(p: JParse) -> string {
+    if (p.i >= len(p.text)) {
+        return "";
+    }
+    return p.text[p.i];
+}
+
+fn js_at(p: JParse, off: int) -> string {
+    let k: int = p.i + off;
+    if (k < 0 || k >= len(p.text)) {
+        return "";
+    }
+    return p.text[k];
+}
+
+fn js_take(p: JParse) -> string {
+    let c: string = js_peek(p);
+    if (c != "") {
+        p.i = p.i + 1;
+    }
+    return c;
+}
+
+fn js_skip(p: JParse) -> void {
+    while (true) {
+        let c: string = js_peek(p);
+        if (c == " " || c == "\t" || c == "\r" || c == "\n") {
+            p.i = p.i + 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn js_hex_digit(c: string) -> int {
+    let o: int = ord(c);
+    if (o >= 48 && o <= 57) {
+        return o - 48;
+    }
+    if (o >= 97 && o <= 102) {
+        return o - 87;
+    }
+    if (o >= 65 && o <= 70) {
+        return o - 55;
+    }
+    return 0;
+}
+
+fn js_hex4(p: JParse) -> int {
+    let v: int = 0;
+    let k: int = 0;
+    while (k < 4) {
+        v = v * 16 + js_hex_digit(js_take(p));
+        k = k + 1;
+    }
+    return v;
+}
+
+fn js_string(p: JParse) -> string {
+    js_take(p);
+    let out: string = "";
+    while (true) {
+        let c: string = js_take(p);
+        if (c == "") {
+            throw "JSON string tidak ditutup";
+        }
+        if (c == "\"") {
+            break;
+        }
+        if (c == "\\") {
+            let e: string = js_take(p);
+            if (e == "\"") {
+                out = out + "\"";
+                continue;
+            }
+            if (e == "\\") {
+                out = out + "\\";
+                continue;
+            }
+            if (e == "/") {
+                out = out + "/";
+                continue;
+            }
+            if (e == "b") {
+                out = out + chr(8);
+                continue;
+            }
+            if (e == "f") {
+                out = out + chr(12);
+                continue;
+            }
+            if (e == "n") {
+                out = out + "\n";
+                continue;
+            }
+            if (e == "r") {
+                out = out + "\r";
+                continue;
+            }
+            if (e == "t") {
+                out = out + "\t";
+                continue;
+            }
+            if (e == "u") {
+                let cp: int = js_hex4(p);
+                if (cp >= 55296 && cp <= 56319 && js_peek(p) == "\\" && js_at(p, 1) == "u") {
+                    js_take(p);
+                    js_take(p);
+                    let lo: int = js_hex4(p);
+                    if (lo >= 56320 && lo <= 57343) {
+                        cp = 65536 + (cp - 55296) * 1024 + (lo - 56320);
+                    }
+                }
+                out = out + chr(cp);
+                continue;
+            }
+            throw "Escape JSON tidak dikenal";
+        }
+        out = out + c;
+    }
+    return out;
+}
+
+fn js_object(p: JParse) -> JNode {
+    js_take(p);
+    let keys: list[string] = [];
+    let items: list[JNode] = [];
+    js_skip(p);
+    if (js_peek(p) == "}") {
+        js_take(p);
+        return JNode { tag: "obj", raw: "", items: items, keys: keys, it: "" };
+    }
+    while (true) {
+        js_skip(p);
+        let k: string = js_string(p);
+        js_skip(p);
+        js_take(p);
+        let v: JNode = js_value(p);
+        push(keys, k);
+        push(items, v);
+        js_skip(p);
+        let c: string = js_take(p);
+        if (c == "}") {
+            break;
+        }
+        if (c != ",") {
+            throw "JSON object rusak";
+        }
+    }
+    return JNode { tag: "obj", raw: "", items: items, keys: keys, it: "" };
+}
+
+fn js_array(p: JParse) -> JNode {
+    js_take(p);
+    let items: list[JNode] = [];
+    js_skip(p);
+    if (js_peek(p) == "]") {
+        js_take(p);
+        return JNode { tag: "arr", raw: "", items: items, keys: [], it: "" };
+    }
+    while (true) {
+        let v: JNode = js_value(p);
+        push(items, v);
+        js_skip(p);
+        let c: string = js_take(p);
+        if (c == "]") {
+            break;
+        }
+        if (c != ",") {
+            throw "JSON array rusak";
+        }
+    }
+    return JNode { tag: "arr", raw: "", items: items, keys: [], it: "" };
+}
+
+fn js_number(p: JParse) -> JNode {
+    let start: int = p.i;
+    while (true) {
+        let c: string = js_peek(p);
+        if (c == "" || c == "," || c == "}" || c == "]" || c == " " || c == "\t" || c == "\r" || c == "\n") {
+            break;
+        }
+        p.i = p.i + 1;
+    }
+    let raw: string = slice(p.text, start, p.i - start);
+    if (j_contains(raw, ".") || j_contains(raw, "e") || j_contains(raw, "E")) {
+        return JNode { tag: "float", raw: raw, items: [], keys: [], it: "" };
+    }
+    return JNode { tag: "int", raw: raw, items: [], keys: [], it: "" };
+}
+
+fn js_value(p: JParse) -> JNode {
+    js_skip(p);
+    let c: string = js_peek(p);
+    if (c == "\"") {
+        return js_node("str", js_string(p));
+    }
+    if (c == "{") {
+        return js_object(p);
+    }
+    if (c == "[") {
+        return js_array(p);
+    }
+    if (c == "t") {
+        js_take(p);
+        js_take(p);
+        js_take(p);
+        js_take(p);
+        return js_node("bool", "true");
+    }
+    if (c == "f") {
+        js_take(p);
+        js_take(p);
+        js_take(p);
+        js_take(p);
+        js_take(p);
+        return js_node("bool", "false");
+    }
+    if (c == "n") {
+        js_take(p);
+        js_take(p);
+        js_take(p);
+        js_take(p);
+        return js_null();
+    }
+    return js_number(p);
+}
+
+fn js_get(n: JNode, key: string) -> JNode {
+    if (n.tag == "obj") {
+        let i: int = 0;
+        while (i < len(n.keys)) {
+            if (n.keys[i] == key) {
+                return n.items[i];
+            }
+            i = i + 1;
+        }
+    }
+    return js_null();
+}
+
+fn js_has(n: JNode, key: string) -> bool {
+    if (n.tag == "obj") {
+        let i: int = 0;
+        while (i < len(n.keys)) {
+            if (n.keys[i] == key) {
+                return true;
+            }
+            i = i + 1;
+        }
+    }
+    return false;
+}
+
+fn js_text(n: JNode) -> string {
+    return n.raw;
+}
+
+fn js_bool(n: JNode) -> bool {
+    return n.raw == "true";
+}
+
+fn js_is_null(n: JNode) -> bool {
+    return n.tag == "null";
+}
+
+fn str_prefix(s: string, p: string) -> bool {
+    if (len(s) < len(p)) {
+        return false;
+    }
+    return slice(s, 0, len(p)) == p;
+}
+
+fn str_suffix(s: string, p: string) -> bool {
+    if (len(s) < len(p)) {
+        return false;
+    }
+    return slice(s, len(s) - len(p), len(p)) == p;
+}
+
+fn str_drop_suffix(s: string, p: string) -> string {
+    return slice(s, 0, len(s) - len(p));
+}
+
+fn str_inner(s: string, head: int, tail: int) -> string {
+    let n: int = len(s) - head - tail;
+    if (n <= 0) {
+        return "";
+    }
+    return slice(s, head, n);
+}
+
+// ---------------------------------------------------------------------------
+// Type checker (mirror of typesys.py). Errors carry no span: the host prints
+// only the message for the S4 negatives.
+// ---------------------------------------------------------------------------
+
+record TCSig {
+    params: list[string];
+    returns: string;
+}
+
+record TC {
+    recs: map[string, bool];
+    ftypes: map[string, string];
+    forder: map[string, list[string]];
+    sigs: map[string, TCSig];
+    env: map[string, string];
+    consts: map[string, bool];
+    declared: map[string, bool];
+}
+
+fn ty_copy_env(m: map[string, string]) -> map[string, string] {
+    let out: map[string, string] = {};
+    let ks: list[string] = keys(m);
+    let i: int = 0;
+    while (i < len(ks)) {
+        out[ks[i]] = m[ks[i]];
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ty_copy_bool(m: map[string, bool]) -> map[string, bool] {
+    let out: map[string, bool] = {};
+    let ks: list[string] = keys(m);
+    let i: int = 0;
+    while (i < len(ks)) {
+        out[ks[i]] = m[ks[i]];
+        i = i + 1;
+    }
+    return out;
+}
+
+fn ty_is_primitive(t: string) -> bool {
+    if (t == "int") { return true; }
+    if (t == "float") { return true; }
+    if (t == "bool") { return true; }
+    if (t == "string") { return true; }
+    if (t == "void") { return true; }
+    return false;
+}
+
+fn ty_numeric(t: string) -> bool {
+    return t == "int" || t == "float";
+}
+
+fn ty_is_list(t: string) -> bool {
+    return str_prefix(t, "list[") && str_suffix(t, "]");
+}
+
+fn ty_is_map(t: string) -> bool {
+    return str_prefix(t, "map[string, ") && str_suffix(t, "]");
+}
+
+fn ty_list_inner(t: string) -> string {
+    return str_inner(t, 5, 1);
+}
+
+fn ty_map_inner(t: string) -> string {
+    return str_inner(t, 12, 1);
+}
+
+fn ty_valid(tc: TC, t: string) -> bool {
+    if (str_suffix(t, "?")) {
+        let base: string = str_drop_suffix(t, "?");
+        if (str_suffix(base, "?") || base == "void") {
+            return false;
+        }
+        return ty_valid(tc, base);
+    }
+    if (ty_is_primitive(t)) {
+        return true;
+    }
+    if (ty_is_list(t)) {
+        let inner: string = ty_list_inner(t);
+        if (inner == "void") {
+            return false;
+        }
+        return ty_valid(tc, inner);
+    }
+    if (ty_is_map(t)) {
+        let inner2: string = ty_map_inner(t);
+        if (inner2 == "void") {
+            return false;
+        }
+        return ty_valid(tc, inner2);
+    }
+    return map_has(tc.recs, t);
+}
+
+fn ty_valid_value(tc: TC, t: string) -> bool {
+    if (t == "void") {
+        return false;
+    }
+    return ty_valid(tc, t);
+}
+
+fn ty_assignable(target: string, source: string) -> bool {
+    if (target == source) {
+        return true;
+    }
+    if (str_suffix(target, "?")) {
+        let base: string = str_drop_suffix(target, "?");
+        if (source == "null") {
+            return true;
+        }
+        if (str_suffix(source, "?")) {
+            return ty_assignable(base, str_drop_suffix(source, "?"));
+        }
+        return ty_assignable(base, source);
+    }
+    return false;
+}
+
+fn ty_intrinsic(name: string) -> bool {
+    if (name == "print") { return true; }
+    if (name == "len") { return true; }
+    if (name == "push") { return true; }
+    if (name == "pop") { return true; }
+    if (name == "ord") { return true; }
+    if (name == "chr") { return true; }
+    if (name == "slice") { return true; }
+    if (name == "map_has") { return true; }
+    if (name == "map_remove") { return true; }
+    if (name == "str") { return true; }
+    if (name == "keys") { return true; }
+    if (name == "int") { return true; }
+    return false;
+}
+
+fn ty_root(n: JNode) -> string {
+    let k: string = js_text(js_get(n, "kind"));
+    if (k == "Name") {
+        return js_text(js_get(n, "value"));
+    }
+    if (k == "FieldAccess") {
+        return ty_root(js_get(n, "target"));
+    }
+    if (k == "IndexExpr") {
+        return ty_root(js_get(n, "target"));
+    }
+    return "";
+}
+
+fn ty_always_returns(body: list[JNode]) -> bool {
+    if (len(body) == 0) {
+        return false;
+    }
+    let last: JNode = body[len(body) - 1];
+    let k: string = js_text(js_get(last, "kind"));
+    if (k == "Return") {
+        return true;
+    }
+    if (k == "Throw") {
+        return true;
+    }
+    if (k == "If") {
+        let eb: JNode = js_get(last, "else_body");
+        if (!js_is_null(eb)) {
+            if (ty_always_returns(js_get(last, "then_body").items) && ty_always_returns(eb.items)) {
+                return true;
+            }
+        }
+    }
+    if (k == "TryCatch") {
+        if (ty_always_returns(js_get(last, "try_body").items) && ty_always_returns(js_get(last, "catch_body").items)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+fn ty_check(ast: JNode) -> TC {
+    let tc: TC = TC {
+        recs: {},
+        ftypes: {},
+        forder: {},
+        sigs: {},
+        env: {},
+        consts: {},
+        declared: {}
+    };
+
+    let recs: list[JNode] = js_get(ast, "records").items;
+    let i: int = 0;
+    while (i < len(recs)) {
+        let name: string = js_text(js_get(recs[i], "name"));
+        if (map_has(tc.recs, name)) {
+            throw "Record '" + name + "' sudah dideklarasikan";
+        }
+        if (ty_is_primitive(name)) {
+            throw "Nama record '" + name + "' bertabrakan dengan tipe primitif";
+        }
+        tc.recs[name] = true;
+        i = i + 1;
+    }
+
+    i = 0;
+    while (i < len(recs)) {
+        let rname: string = js_text(js_get(recs[i], "name"));
+        let fields: list[JNode] = js_get(recs[i], "fields").items;
+        let seen: map[string, bool] = {};
+        let order: list[string] = [];
+        let j: int = 0;
+        while (j < len(fields)) {
+            let fname: string = js_text(js_get(fields[j], "name"));
+            let ftype: string = js_text(js_get(fields[j], "type_name"));
+            if (map_has(seen, fname)) {
+                throw "Field duplikat '" + fname + "' pada record '" + rname + "'";
+            }
+            seen[fname] = true;
+            push(order, fname);
+            if (!ty_valid_value(tc, ftype)) {
+                throw "Tipe field '" + ftype + "' pada record '" + rname + "' tidak valid";
+            }
+            tc.ftypes[rname + "." + fname] = ftype;
+            j = j + 1;
+        }
+        tc.forder[rname] = order;
+        i = i + 1;
+    }
+
+    let funcs: list[JNode] = js_get(ast, "functions").items;
+    i = 0;
+    while (i < len(funcs)) {
+        let fname2: string = js_text(js_get(funcs[i], "name"));
+        if (map_has(tc.sigs, fname2) || ty_intrinsic(fname2)) {
+            throw "Nama fungsi '" + fname2 + "' sudah digunakan";
+        }
+        let ret: string = js_text(js_get(funcs[i], "return_type"));
+        if (!ty_valid(tc, ret)) {
+            throw "Tipe return tidak dikenal: " + ret;
+        }
+        let params: list[JNode] = js_get(funcs[i], "params").items;
+        let ptypes: list[string] = [];
+        let pnames: map[string, bool] = {};
+        let j2: int = 0;
+        while (j2 < len(params)) {
+            let pn: string = js_text(js_get(params[j2], "name"));
+            let pt: string = js_text(js_get(params[j2], "type_name"));
+            if (!ty_valid_value(tc, pt)) {
+                throw "Tipe parameter tidak valid: " + pt;
+            }
+            if (map_has(pnames, pn)) {
+                throw "Parameter duplikat: " + pn;
+            }
+            pnames[pn] = true;
+            push(ptypes, pt);
+            j2 = j2 + 1;
+        }
+        tc.sigs[fname2] = TCSig { params: ptypes, returns: ret };
+        i = i + 1;
+    }
+
+    if (!map_has(tc.sigs, "main")) {
+        throw "Program harus mendefinisikan fn main()";
+    }
+    let msig: TCSig = tc.sigs["main"];
+    if (len(msig.params) != 0 || (msig.returns != "int" && msig.returns != "void")) {
+        throw "fn main harus tanpa parameter dan mengembalikan int atau void";
+    }
+
+    i = 0;
+    while (i < len(funcs)) {
+        let fn3: JNode = funcs[i];
+        let fname3: string = js_text(js_get(fn3, "name"));
+        let ret3: string = js_text(js_get(fn3, "return_type"));
+        let params3: list[JNode] = js_get(fn3, "params").items;
+        tc.env = {};
+        tc.consts = {};
+        tc.declared = {};
+        let j3: int = 0;
+        while (j3 < len(params3)) {
+            let pn3: string = js_text(js_get(params3[j3], "name"));
+            let pt3: string = js_text(js_get(params3[j3], "type_name"));
+            tc.env[pn3] = pt3;
+            tc.declared[pn3] = true;
+            j3 = j3 + 1;
+        }
+        let body: list[JNode] = js_get(fn3, "body").items;
+        ty_block(tc, body, ret3, 0);
+        if (ret3 != "void" && !ty_always_returns(body)) {
+            throw "Fungsi '" + fname3 + "' bertipe " + ret3 + " harus mengembalikan nilai pada semua jalur";
+        }
+        i = i + 1;
+    }
+    return tc;
+}
+
+fn ty_block(tc: TC, body: list[JNode], ret: string, loop: int) -> void {
+    let i: int = 0;
+    while (i < len(body)) {
+        ty_stmt(tc, body[i], ret, loop);
+        i = i + 1;
+    }
+}
+
+fn ty_subblock(tc: TC, body: list[JNode], ret: string, loop: int) -> void {
+    let saved_env: map[string, string] = tc.env;
+    let saved_consts: map[string, bool] = tc.consts;
+    tc.env = ty_copy_env(saved_env);
+    tc.consts = ty_copy_bool(saved_consts);
+    ty_block(tc, body, ret, loop);
+    tc.env = saved_env;
+    tc.consts = saved_consts;
+}
+
+fn ty_stmt(tc: TC, s: JNode, ret: string, loop: int) -> void {
+    let kind: string = js_text(js_get(s, "kind"));
+    if (kind == "Let") {
+        let name: string = js_text(js_get(s, "name"));
+        if (map_has(tc.declared, name)) {
+            throw "Variabel '" + name + "' sudah dideklarasikan dalam fungsi ini";
+        }
+        let expected: string = js_text(js_get(s, "type_name"));
+        let value_type: string = ty_expr(tc, js_get(s, "value"), expected);
+        if (expected == "" && value_type == "null") {
+            throw "Variabel dengan nilai null membutuhkan anotasi tipe eksplisit";
+        }
+        let decl: string = expected;
+        if (decl == "") {
+            decl = value_type;
+        }
+        if (!ty_valid_value(tc, decl)) {
+            throw "Tipe variabel tidak valid: " + decl;
+        }
+        if (!ty_assignable(decl, value_type)) {
+            throw "Tidak bisa mengisi " + decl + " dengan nilai bertipe " + value_type;
+        }
+        tc.env[name] = decl;
+        tc.declared[name] = true;
+        if (js_bool(js_get(s, "is_const"))) {
+            tc.consts[name] = true;
+        }
+        return;
+    }
+    if (kind == "Assign") {
+        let name2: string = js_text(js_get(s, "name"));
+        if (!map_has(tc.env, name2)) {
+            throw "Variabel '" + name2 + "' belum dideklarasikan";
+        }
+        if (map_has(tc.consts, name2)) {
+            throw "Konstanta '" + name2 + "' tidak bisa diubah";
+        }
+        let target_type: string = tc.env[name2];
+        let actual: string = ty_expr(tc, js_get(s, "value"), target_type);
+        if (!ty_assignable(target_type, actual)) {
+            throw "Tidak bisa mengisi " + target_type + " dengan nilai bertipe " + actual;
+        }
+        return;
+    }
+    if (kind == "FieldAssign") {
+        let target: JNode = js_get(s, "target");
+        let root: string = ty_root(target);
+        if (root != "" && map_has(tc.consts, root)) {
+            throw "Konstanta '" + root + "' tidak bisa diubah";
+        }
+        let field: string = js_text(js_get(s, "field"));
+        let tt: string = ty_expr(tc, target, "");
+        let rec_name: string = tt;
+        if (str_suffix(rec_name, "?")) {
+            rec_name = str_drop_suffix(rec_name, "?");
+        }
+        if (!map_has(tc.recs, rec_name)) {
+            throw "Tipe '" + tt + "' bukan record, tidak memiliki field '" + field + "'";
+        }
+        let fkey: string = rec_name + "." + field;
+        if (!map_has(tc.ftypes, fkey)) {
+            throw "Field '" + field + "' tidak ditemukan pada record '" + rec_name + "'";
+        }
+        let fe: string = tc.ftypes[fkey];
+        let fa: string = ty_expr(tc, js_get(s, "value"), fe);
+        if (!ty_assignable(fe, fa)) {
+            throw "Tidak bisa mengisi " + fe + " dengan nilai bertipe " + fa;
+        }
+        return;
+    }
+    if (kind == "IndexAssign") {
+        let target2: JNode = js_get(s, "target");
+        let root2: string = ty_root(target2);
+        if (root2 != "" && map_has(tc.consts, root2)) {
+            throw "Konstanta '" + root2 + "' tidak bisa diubah";
+        }
+        let tt2: string = ty_expr(tc, target2, "");
+        if (tt2 == "string") {
+            throw "String bersifat immutable dan tidak bisa diubah melalui pengindeksan";
+        }
+        if (ty_is_list(tt2)) {
+            let idx_t: string = ty_expr(tc, js_get(s, "index"), "");
+            if (idx_t != "int") {
+                throw "Index list harus bertipe int, bukan " + idx_t;
+            }
+            let elem: string = ty_list_inner(tt2);
+            let actual2: string = ty_expr(tc, js_get(s, "value"), elem);
+            if (!ty_assignable(elem, actual2)) {
+                throw "Tidak bisa mengisi " + elem + " dengan nilai bertipe " + actual2;
+            }
+            return;
+        }
+        if (ty_is_map(tt2)) {
+            let idx_t2: string = ty_expr(tc, js_get(s, "index"), "");
+            if (idx_t2 != "string") {
+                throw "Key map harus bertipe string, bukan " + idx_t2;
+            }
+            let val_t: string = ty_map_inner(tt2);
+            let actual3: string = ty_expr(tc, js_get(s, "value"), val_t);
+            if (!ty_assignable(val_t, actual3)) {
+                throw "Tidak bisa mengisi " + val_t + " dengan nilai bertipe " + actual3;
+            }
+            return;
+        }
+        throw "Tipe '" + tt2 + "' tidak mendukung penugasan indeks";
+    }
+    if (kind == "Return") {
+        let v: JNode = js_get(s, "value");
+        let actual4: string = "void";
+        if (!js_is_null(v)) {
+            actual4 = ty_expr(tc, v, ret);
+        }
+        if (!ty_assignable(ret, actual4)) {
+            throw "Return fungsi harus " + ret + ", bukan " + actual4;
+        }
+        return;
+    }
+    if (kind == "ExprStmt") {
+        ty_expr(tc, js_get(s, "value"), "");
+        return;
+    }
+    if (kind == "If") {
+        let cond: string = ty_expr(tc, js_get(s, "condition"), "");
+        if (cond != "bool") {
+            throw "Kondisi if harus bertipe bool";
+        }
+        ty_subblock(tc, js_get(s, "then_body").items, ret, loop);
+        let eb: JNode = js_get(s, "else_body");
+        if (!js_is_null(eb)) {
+            ty_subblock(tc, eb.items, ret, loop);
+        }
+        return;
+    }
+    if (kind == "While") {
+        let cond2: string = ty_expr(tc, js_get(s, "condition"), "");
+        if (cond2 != "bool") {
+            throw "Kondisi while harus bertipe bool";
+        }
+        ty_subblock(tc, js_get(s, "body").items, ret, loop + 1);
+        return;
+    }
+    if (kind == "For") {
+        let saved_env: map[string, string] = tc.env;
+        let saved_consts: map[string, bool] = tc.consts;
+        tc.env = ty_copy_env(saved_env);
+        tc.consts = ty_copy_bool(saved_consts);
+        let init: JNode = js_get(s, "init");
+        if (!js_is_null(init)) {
+            ty_stmt(tc, init, ret, loop);
+        }
+        let cond3: JNode = js_get(s, "condition");
+        if (!js_is_null(cond3)) {
+            let ct: string = ty_expr(tc, cond3, "");
+            if (ct != "bool") {
+                throw "Kondisi for harus bertipe bool";
+            }
+        }
+        let body_env: map[string, string] = tc.env;
+        let body_consts: map[string, bool] = tc.consts;
+        tc.env = ty_copy_env(body_env);
+        tc.consts = ty_copy_bool(body_consts);
+        ty_block(tc, js_get(s, "body").items, ret, loop + 1);
+        tc.env = body_env;
+        tc.consts = body_consts;
+        let step: JNode = js_get(s, "step");
+        if (!js_is_null(step)) {
+            ty_stmt(tc, step, ret, loop);
+        }
+        tc.env = saved_env;
+        tc.consts = saved_consts;
+        return;
+    }
+    if (kind == "TryCatch") {
+        ty_subblock(tc, js_get(s, "try_body").items, ret, loop);
+        let err_name: string = js_text(js_get(s, "err_name"));
+        let err_type: string = js_text(js_get(s, "err_type"));
+        if (map_has(tc.declared, err_name)) {
+            throw "Variabel '" + err_name + "' sudah dideklarasikan dalam fungsi ini";
+        }
+        if (!ty_valid(tc, err_type)) {
+            throw "Tipe error tidak valid: " + err_type;
+        }
+        let cenv: map[string, string] = ty_copy_env(tc.env);
+        cenv[err_name] = err_type;
+        let cconsts: map[string, bool] = ty_copy_bool(tc.consts);
+        let saved_env2: map[string, string] = tc.env;
+        let saved_consts2: map[string, bool] = tc.consts;
+        tc.env = cenv;
+        tc.consts = cconsts;
+        tc.declared[err_name] = true;
+        ty_block(tc, js_get(s, "catch_body").items, ret, loop);
+        tc.env = saved_env2;
+        tc.consts = saved_consts2;
+        return;
+    }
+    if (kind == "Throw") {
+        ty_expr(tc, js_get(s, "value"), "");
+        return;
+    }
+    if (kind == "Break") {
+        if (loop <= 0) {
+            throw "'break' hanya boleh digunakan di dalam loop";
+        }
+        return;
+    }
+    if (kind == "Continue") {
+        if (loop <= 0) {
+            throw "'continue' hanya boleh digunakan di dalam loop";
+        }
+        return;
+    }
+    throw "Pernyataan tidak dikenal: " + kind;
+}
+
+fn ty_expr(tc: TC, n: JNode, expected: string) -> string {
+    let t: string = ty_eval(tc, n, expected);
+    n.it = t;
+    return t;
+}
+
+fn ty_eval(tc: TC, n: JNode, expected: string) -> string {
+    let kind: string = js_text(js_get(n, "kind"));
+    if (kind == "Literal") {
+        return js_text(js_get(n, "type_name"));
+    }
+    if (kind == "NullLiteral") {
+        if (expected != "" && str_suffix(expected, "?")) {
+            return expected;
+        }
+        return "null";
+    }
+    if (kind == "Name") {
+        let v: string = js_text(js_get(n, "value"));
+        if (!map_has(tc.env, v)) {
+            throw "Variabel '" + v + "' belum dideklarasikan";
+        }
+        return tc.env[v];
+    }
+    if (kind == "Unary") {
+        let operand: string = ty_expr(tc, js_get(n, "operand"), "");
+        let op: string = js_text(js_get(n, "op"));
+        if (op == chr(33) && operand == "bool") {
+            return "bool";
+        }
+        if (op == chr(45) && ty_numeric(operand)) {
+            return operand;
+        }
+        throw "Operator unary '" + op + "' tidak mendukung tipe " + operand;
+    }
+    if (kind == "Binary") {
+        let left: string = ty_expr(tc, js_get(n, "left"), "");
+        let right: string = ty_expr(tc, js_get(n, "right"), "");
+        let op2: string = js_text(js_get(n, "op"));
+        if (op2 == "+" || op2 == chr(45) || op2 == "*" || op2 == "/" || op2 == "%") {
+            if (op2 == "+" && left == "string" && right == "string") {
+                return "string";
+            }
+            if (ty_numeric(left) && ty_numeric(right)) {
+                if (op2 == "/" || left == "float" || right == "float") {
+                    return "float";
+                }
+                return "int";
+            }
+            throw "Operator '" + op2 + "' tidak mendukung " + left + " dan " + right;
+        }
+        if (op2 == "<" || op2 == "<=" || op2 == ">" || op2 == ">=") {
+            if (ty_numeric(left) && ty_numeric(right)) {
+                return "bool";
+            }
+            if (left == "string" && right == "string") {
+                return "bool";
+            }
+            throw "Operator '" + op2 + "' requires two numbers or two strings";
+        }
+        if (op2 == "in") {
+            if (left != "string") {
+                throw "Argumen 2 'map_has' harus bertipe string, bukan " + left;
+            }
+            if (!ty_is_map(right)) {
+                throw "Argumen 1 'map_has' harus bertipe map, bukan " + right;
+            }
+            return "bool";
+        }
+        if (op2 == "==" || op2 == "!=") {
+            if (left == right || (ty_numeric(left) && ty_numeric(right))) {
+                return "bool";
+            }
+            if (ty_assignable(left, right) || ty_assignable(right, left)) {
+                return "bool";
+            }
+            let lb: string = left;
+            if (str_suffix(lb, "?")) {
+                lb = str_drop_suffix(lb, "?");
+            }
+            let rb: string = right;
+            if (str_suffix(rb, "?")) {
+                rb = str_drop_suffix(rb, "?");
+            }
+            if (map_has(tc.recs, lb) && map_has(tc.recs, rb)) {
+                return "bool";
+            }
+            throw "Tidak bisa membandingkan " + left + " dengan " + right;
+        }
+        if (op2 == "&&" || op2 == "||") {
+            if (left == "bool" && right == "bool") {
+                return "bool";
+            }
+            throw "Operator '" + op2 + "' membutuhkan dua bool";
+        }
+        throw "Operator tidak dikenal: " + op2;
+    }
+    if (kind == "Call") {
+        return ty_call(tc, js_text(js_get(n, "name")), js_get(n, "args").items);
+    }
+    if (kind == "ListLiteral") {
+        let elems: list[JNode] = js_get(n, "elements").items;
+        if (len(elems) == 0) {
+            if (expected != "" && ty_is_list(expected)) {
+                return expected;
+            }
+            if (expected != "" && str_suffix(expected, "?")) {
+                let base: string = str_drop_suffix(expected, "?");
+                if (ty_is_list(base)) {
+                    return base;
+                }
+            }
+            throw "Inisialisasi list kosong membutuhkan anotasi tipe eksplisit";
+        }
+        let elem_expected: string = "";
+        if (expected != "" && ty_is_list(expected)) {
+            elem_expected = ty_list_inner(expected);
+        } else {
+            if (expected != "" && str_suffix(expected, "?")) {
+                let base2: string = str_drop_suffix(expected, "?");
+                if (ty_is_list(base2)) {
+                    elem_expected = ty_list_inner(base2);
+                }
+            }
+        }
+        let first: string = ty_expr(tc, elems[0], elem_expected);
+        let i: int = 1;
+        while (i < len(elems)) {
+            let et: string = ty_expr(tc, elems[i], first);
+            if (et != first && !ty_assignable(first, et)) {
+                throw "Elemen list tidak konsisten: diharapkan " + first + ", ditemukan " + et;
+            }
+            i = i + 1;
+        }
+        return "list[" + first + "]";
+    }
+    if (kind == "MapLiteral") {
+        let entries: list[JNode] = js_get(n, "entries").items;
+        if (len(entries) == 0) {
+            if (expected != "" && ty_is_map(expected)) {
+                return expected;
+            }
+            if (expected != "" && str_suffix(expected, "?")) {
+                let base3: string = str_drop_suffix(expected, "?");
+                if (ty_is_map(base3)) {
+                    return base3;
+                }
+            }
+            throw "Inisialisasi map kosong membutuhkan anotasi tipe eksplisit";
+        }
+        let val_expected: string = "";
+        if (expected != "" && ty_is_map(expected)) {
+            val_expected = ty_map_inner(expected);
+        } else {
+            if (expected != "" && str_suffix(expected, "?")) {
+                let base4: string = str_drop_suffix(expected, "?");
+                if (ty_is_map(base4)) {
+                    val_expected = ty_map_inner(base4);
+                }
+            }
+        }
+        let first_val: string = "";
+        let has_first: bool = false;
+        let i2: int = 0;
+        while (i2 < len(entries)) {
+            let entry: JNode = entries[i2];
+            let key_node: JNode = entry.items[0];
+            let val_node: JNode = entry.items[1];
+            let kt: string = ty_expr(tc, key_node, "string");
+            if (kt != "string") {
+                throw "Key map harus bertipe string, bukan " + kt;
+            }
+            let exp2: string = val_expected;
+            if (exp2 == "" && has_first) {
+                exp2 = first_val;
+            }
+            let vt: string = ty_expr(tc, val_node, exp2);
+            if (!has_first) {
+                first_val = vt;
+                has_first = true;
+            } else {
+                if (vt != first_val && !ty_assignable(first_val, vt)) {
+                    throw "Nilai map tidak konsisten: diharapkan " + first_val + ", ditemukan " + vt;
+                }
+            }
+            i2 = i2 + 1;
+        }
+        return "map[string, " + first_val + "]";
+    }
+    if (kind == "RecordInit") {
+        let rname: string = js_text(js_get(n, "name"));
+        if (!map_has(tc.recs, rname)) {
+            throw "Record '" + rname + "' tidak dikenal";
+        }
+        let fields: list[JNode] = js_get(n, "fields").items;
+        let seen: map[string, bool] = {};
+        let i3: int = 0;
+        while (i3 < len(fields)) {
+            let fname: string = js_text(js_get(fields[i3], "name"));
+            if (map_has(seen, fname)) {
+                throw "Field duplikat '" + fname + "' pada inisialisasi record '" + rname + "'";
+            }
+            seen[fname] = true;
+            let fkey: string = rname + "." + fname;
+            if (!map_has(tc.ftypes, fkey)) {
+                throw "Record '" + rname + "' tidak memiliki field '" + fname + "'";
+            }
+            let fe: string = tc.ftypes[fkey];
+            let fa: string = ty_expr(tc, js_get(fields[i3], "value"), fe);
+            if (!ty_assignable(fe, fa)) {
+                throw "Tidak bisa mengisi field '" + fname + "' bertipe " + fe + " dengan nilai " + fa;
+            }
+            i3 = i3 + 1;
+        }
+        let order: list[string] = tc.forder[rname];
+        let i4: int = 0;
+        while (i4 < len(order)) {
+            if (!map_has(seen, order[i4])) {
+                throw "Inisialisasi record '" + rname + "' kekurangan field: " + order[i4];
+            }
+            i4 = i4 + 1;
+        }
+        return rname;
+    }
+    if (kind == "FieldAccess") {
+        let tt: string = ty_expr(tc, js_get(n, "target"), "");
+        let field: string = js_text(js_get(n, "field"));
+        let rec_name: string = tt;
+        if (str_suffix(rec_name, "?")) {
+            rec_name = str_drop_suffix(rec_name, "?");
+        }
+        if (!map_has(tc.recs, rec_name)) {
+            throw "Tipe '" + tt + "' bukan record, tidak memiliki field '" + field + "'";
+        }
+        let fkey2: string = rec_name + "." + field;
+        if (!map_has(tc.ftypes, fkey2)) {
+            throw "Field '" + field + "' tidak ditemukan pada record '" + rec_name + "'";
+        }
+        return tc.ftypes[fkey2];
+    }
+    if (kind == "IndexExpr") {
+        let tt2: string = ty_expr(tc, js_get(n, "target"), "");
+        let it: string = ty_expr(tc, js_get(n, "index"), "");
+        if (tt2 == "string") {
+            if (it != "int") {
+                throw "Index string harus bertipe int, bukan " + it;
+            }
+            return "string";
+        }
+        if (ty_is_list(tt2)) {
+            if (it != "int") {
+                throw "Index list harus bertipe int, bukan " + it;
+            }
+            return ty_list_inner(tt2);
+        }
+        if (ty_is_map(tt2)) {
+            if (it != "string") {
+                throw "Key map harus bertipe string, bukan " + it;
+            }
+            return ty_map_inner(tt2);
+        }
+        throw "Tipe '" + tt2 + "' tidak mendukung pengindeksan";
+    }
+    throw "Ekspresi tidak didukung";
+}
+
+fn ty_call(tc: TC, name: string, args: list[JNode]) -> string {
+    if (name == "print") {
+        if (len(args) != 1) {
+            throw "Fungsi 'print' membutuhkan 1 argumen, menerima " + str(len(args));
+        }
+        ty_expr(tc, args[0], "");
+        return "void";
+    }
+    if (name == "len") {
+        if (len(args) != 1) {
+            throw "Fungsi 'len' membutuhkan 1 argumen, menerima " + str(len(args));
+        }
+        let t: string = ty_expr(tc, args[0], "");
+        if (t == "string" || ty_is_list(t) || ty_is_map(t)) {
+            return "int";
+        }
+        throw "Fungsi 'len' tidak mendukung argumen bertipe " + t;
+    }
+    if (name == "push") {
+        if (len(args) != 2) {
+            throw "Fungsi 'push' membutuhkan 2 argumen, menerima " + str(len(args));
+        }
+        let root: string = ty_root(args[0]);
+        if (root != "" && map_has(tc.consts, root)) {
+            throw "Konstanta '" + root + "' tidak bisa diubah";
+        }
+        let xs_t: string = ty_expr(tc, args[0], "");
+        if (!ty_is_list(xs_t)) {
+            throw "Argumen pertama 'push' harus bertipe list, bukan " + xs_t;
+        }
+        let elem_t: string = ty_list_inner(xs_t);
+        let item_t: string = ty_expr(tc, args[1], elem_t);
+        if (!ty_assignable(elem_t, item_t)) {
+            throw "Argumen kedua 'push' harus bertipe " + elem_t + ", bukan " + item_t;
+        }
+        return "void";
+    }
+    if (name == "pop") {
+        if (len(args) != 1) {
+            throw "Fungsi 'pop' membutuhkan 1 argumen, menerima " + str(len(args));
+        }
+        let root2: string = ty_root(args[0]);
+        if (root2 != "" && map_has(tc.consts, root2)) {
+            throw "Konstanta '" + root2 + "' tidak bisa diubah";
+        }
+        let xs_t2: string = ty_expr(tc, args[0], "");
+        if (!ty_is_list(xs_t2)) {
+            throw "Argumen 'pop' harus bertipe list, bukan " + xs_t2;
+        }
+        return ty_list_inner(xs_t2);
+    }
+    if (name == "ord") {
+        if (len(args) != 1) {
+            throw "Fungsi 'ord' membutuhkan 1 argumen, menerima " + str(len(args));
+        }
+        let arg_t: string = ty_expr(tc, args[0], "");
+        if (arg_t != "string") {
+            throw "Argumen 'ord' harus bertipe string, bukan " + arg_t;
+        }
+        return "int";
+    }
+    if (name == "chr") {
+        if (len(args) != 1) {
+            throw "Fungsi 'chr' membutuhkan 1 argumen, menerima " + str(len(args));
+        }
+        let arg_t2: string = ty_expr(tc, args[0], "");
+        if (arg_t2 != "int") {
+            throw "Argumen 'chr' harus bertipe int, bukan " + arg_t2;
+        }
+        return "string";
+    }
+    if (name == "slice") {
+        if (len(args) != 3) {
+            throw "Fungsi 'slice' membutuhkan 3 argumen, menerima " + str(len(args));
+        }
+        let s_t: string = ty_expr(tc, args[0], "");
+        let start_t: string = ty_expr(tc, args[1], "");
+        let length_t: string = ty_expr(tc, args[2], "");
+        if (s_t != "string") {
+            throw "Argumen 1 'slice' harus bertipe string, bukan " + s_t;
+        }
+        if (start_t != "int" || length_t != "int") {
+            throw "Argumen start dan length 'slice' harus bertipe int";
+        }
+        return "string";
+    }
+    if (name == "map_has") {
+        if (len(args) != 2) {
+            throw "Fungsi 'map_has' membutuhkan 2 argumen, menerima " + str(len(args));
+        }
+        let m_t: string = ty_expr(tc, args[0], "");
+        let k_t: string = ty_expr(tc, args[1], "");
+        if (!ty_is_map(m_t)) {
+            throw "Argumen 1 'map_has' harus bertipe map, bukan " + m_t;
+        }
+        if (k_t != "string") {
+            throw "Argumen 2 'map_has' harus bertipe string, bukan " + k_t;
+        }
+        return "bool";
+    }
+    if (name == "map_remove") {
+        if (len(args) != 2) {
+            throw "Fungsi 'map_remove' membutuhkan 2 argumen, menerima " + str(len(args));
+        }
+        let root3: string = ty_root(args[0]);
+        if (root3 != "" && map_has(tc.consts, root3)) {
+            throw "Konstanta '" + root3 + "' tidak bisa diubah";
+        }
+        let m_t2: string = ty_expr(tc, args[0], "");
+        let k_t2: string = ty_expr(tc, args[1], "");
+        if (!ty_is_map(m_t2)) {
+            throw "Argumen 1 'map_remove' harus bertipe map, bukan " + m_t2;
+        }
+        if (k_t2 != "string") {
+            throw "Argumen 2 'map_remove' harus bertipe string, bukan " + k_t2;
+        }
+        return "bool";
+    }
+    if (name == "str") {
+        if (len(args) != 1) {
+            throw "Fungsi 'str' membutuhkan 1 argumen, menerima " + str(len(args));
+        }
+        let arg_t3: string = ty_expr(tc, args[0], "");
+        let base_t: string = arg_t3;
+        if (str_suffix(base_t, "?")) {
+            base_t = str_drop_suffix(base_t, "?");
+        }
+        if (arg_t3 == "null" || base_t == "int" || base_t == "float" || base_t == "bool" || base_t == "string") {
+            return "string";
+        }
+        throw "Fungsi 'str' tidak mendukung argumen bertipe " + arg_t3;
+    }
+    if (name == "keys") {
+        if (len(args) != 1) {
+            throw "Fungsi 'keys' membutuhkan 1 argumen, menerima " + str(len(args));
+        }
+        let arg_t4: string = ty_expr(tc, args[0], "");
+        let base_t2: string = arg_t4;
+        if (str_suffix(base_t2, "?")) {
+            base_t2 = str_drop_suffix(base_t2, "?");
+        }
+        if (ty_is_map(base_t2)) {
+            return "list[string]";
+        }
+        throw "Argumen 'keys' harus bertipe map, bukan " + arg_t4;
+    }
+    if (name == "int") {
+        if (len(args) != 1) {
+            throw "Function 'int' requires 1 argument, received " + str(len(args));
+        }
+        let arg_t5: string = ty_expr(tc, args[0], "");
+        let base_t3: string = arg_t5;
+        if (str_suffix(base_t3, "?")) {
+            base_t3 = str_drop_suffix(base_t3, "?");
+        }
+        if (base_t3 == "int" || base_t3 == "float" || base_t3 == "bool" || base_t3 == "string") {
+            return "int";
+        }
+        throw "Function 'int' does not support argument of type " + arg_t5;
+    }
+    if (!map_has(tc.sigs, name)) {
+        throw "Fungsi '" + name + "' tidak dikenal";
+    }
+    let sig: TCSig = tc.sigs[name];
+    if (len(args) != len(sig.params)) {
+        throw "Fungsi '" + name + "' membutuhkan " + str(len(sig.params)) + " argumen, menerima " + str(len(args));
+    }
+    let i: int = 0;
+    while (i < len(args)) {
+        let expected_param: string = sig.params[i];
+        let exp: string = expected_param;
+        if (expected_param == "any") {
+            exp = "";
+        }
+        let actual: string = ty_expr(tc, args[i], exp);
+        if (expected_param != "any" && !ty_assignable(expected_param, actual)) {
+            throw "Argumen " + str(i + 1) + " fungsi '" + name + "' harus " + expected_param + ", bukan " + actual;
+        }
+        i = i + 1;
+    }
+    return sig.returns;
+}
+
+// ---------------------------------------------------------------------------
+// IR emitter (mirror of compiler.py). Instructions are records so jump
+// targets can be patched; rendering is done once, at the end.
+// ---------------------------------------------------------------------------
+
+record Ins {
+    op: string;
+    a: string;
+    b: string;
+    has_b: bool;
+}
+
+record Ctx {
+    code: list[Ins];
+}
+
+record LoopCtx {
+    breaks: list[int];
+    continues: list[int];
+    try_depth: int;
+}
+
+fn cp_emit0(ctx: Ctx, op: string) -> int {
+    push(ctx.code, Ins { op: op, a: "", b: "", has_b: false });
+    return len(ctx.code) - 1;
+}
+
+fn cp_emit1(ctx: Ctx, op: string, a: string) -> int {
+    push(ctx.code, Ins { op: op, a: a, b: "", has_b: false });
+    return len(ctx.code) - 1;
+}
+
+fn cp_emit2(ctx: Ctx, op: string, a: string, b: string) -> int {
+    push(ctx.code, Ins { op: op, a: a, b: b, has_b: true });
+    return len(ctx.code) - 1;
+}
+
+fn cp_patch(ctx: Ctx, idx: int, target: int) -> void {
+    ctx.code[idx].a = str(target);
+}
+
+fn cp_ins_json(ins: Ins) -> string {
+    if (ins.has_b) {
+        return "[" + jstr(ins.op) + "," + ins.a + "," + ins.b + "]";
+    }
+    if (ins.a == "") {
+        return "[" + jstr(ins.op) + "]";
+    }
+    return "[" + jstr(ins.op) + "," + ins.a + "]";
+}
+
+fn cp_code_json(code: list[Ins]) -> string {
+    let parts: list[string] = [];
+    let i: int = 0;
+    while (i < len(code)) {
+        push(parts, cp_ins_json(code[i]));
+        i = i + 1;
+    }
+    return "[" + join_list(parts) + "]";
+}
+
+fn cp_str_list(items: list[string]) -> string {
+    let parts: list[string] = [];
+    let i: int = 0;
+    while (i < len(items)) {
+        push(parts, jstr(items[i]));
+        i = i + 1;
+    }
+    return "[" + join_list(parts) + "]";
+}
+
+fn cp_sort(items: list[string]) -> list[string] {
+    let out: list[string] = [];
+    let i: int = 0;
+    while (i < len(items)) {
+        push(out, items[i]);
+        let j: int = len(out) - 1;
+        while (j > 0) {
+            if (out[j - 1] > out[j]) {
+                let t: string = out[j - 1];
+                out[j - 1] = out[j];
+                out[j] = t;
+                j = j - 1;
+            } else {
+                break;
+            }
+        }
+        i = i + 1;
+    }
+    return out;
+}
+
+fn cp_push_text(v: JNode, type_name: string) -> string {
+    if (type_name == "string") {
+        return jstr(v.raw);
+    }
+    if (type_name == "int" || type_name == "float" || type_name == "bool") {
+        return v.raw;
+    }
+    return "null";
+}
+
+fn cp_binop(op: string) -> string {
+    if (op == "+") { return "ADD"; }
+    if (op == chr(45)) { return "SUB"; }
+    if (op == "*") { return "MUL"; }
+    if (op == "/") { return "DIV"; }
+    if (op == "%") { return "MOD"; }
+    if (op == "==") { return "EQ"; }
+    if (op == "!=") { return "NE"; }
+    if (op == "<") { return "LT"; }
+    if (op == "<=") { return "LE"; }
+    if (op == ">") { return "GT"; }
+    if (op == ">=") { return "GE"; }
+    if (op == "&&") { return "AND"; }
+    if (op == "||") { return "OR"; }
+    return "";
+}
+
+fn cp_expr(ctx: Ctx, n: JNode) -> void {
+    let kind: string = js_text(js_get(n, "kind"));
+    if (kind == "Literal") {
+        cp_emit1(ctx, "PUSH", cp_push_text(js_get(n, "value"), js_text(js_get(n, "type_name"))));
+        return;
+    }
+    if (kind == "NullLiteral") {
+        cp_emit1(ctx, "PUSH", "null");
+        return;
+    }
+    if (kind == "Name") {
+        cp_emit1(ctx, "LOAD", jstr(js_text(js_get(n, "value"))));
+        return;
+    }
+    if (kind == "Unary") {
+        cp_expr(ctx, js_get(n, "operand"));
+        if (js_text(js_get(n, "op")) == chr(33)) {
+            cp_emit0(ctx, "NOT");
+        } else {
+            cp_emit0(ctx, "NEG");
+        }
+        return;
+    }
+    if (kind == "Binary") {
+        let op3: string = js_text(js_get(n, "op"));
+        if (op3 == "in") {
+            cp_expr(ctx, js_get(n, "right"));
+            cp_expr(ctx, js_get(n, "left"));
+            cp_emit2(ctx, "CALL", jstr("map_has"), "2");
+        } else {
+            cp_expr(ctx, js_get(n, "left"));
+            cp_expr(ctx, js_get(n, "right"));
+            cp_emit0(ctx, cp_binop(op3));
+        }
+        return;
+    }
+    if (kind == "Call") {
+        let args: list[JNode] = js_get(n, "args").items;
+        let i: int = 0;
+        while (i < len(args)) {
+            cp_expr(ctx, args[i]);
+            i = i + 1;
+        }
+        cp_emit2(ctx, "CALL", jstr(js_text(js_get(n, "name"))), str(len(args)));
+        return;
+    }
+    if (kind == "ListLiteral") {
+        let elems: list[JNode] = js_get(n, "elements").items;
+        let i2: int = 0;
+        while (i2 < len(elems)) {
+            cp_expr(ctx, elems[i2]);
+            i2 = i2 + 1;
+        }
+        cp_emit1(ctx, "MAKE_LIST", str(len(elems)));
+        return;
+    }
+    if (kind == "MapLiteral") {
+        let entries: list[JNode] = js_get(n, "entries").items;
+        let i3: int = 0;
+        while (i3 < len(entries)) {
+            cp_expr(ctx, entries[i3].items[0]);
+            cp_expr(ctx, entries[i3].items[1]);
+            i3 = i3 + 1;
+        }
+        cp_emit1(ctx, "MAKE_MAP", str(len(entries)));
+        return;
+    }
+    if (kind == "RecordInit") {
+        let fields: list[JNode] = js_get(n, "fields").items;
+        let fnames: list[string] = [];
+        let i4: int = 0;
+        while (i4 < len(fields)) {
+            cp_expr(ctx, js_get(fields[i4], "value"));
+            push(fnames, jstr(js_text(js_get(fields[i4], "name"))));
+            i4 = i4 + 1;
+        }
+        cp_emit2(ctx, "MAKE_RECORD", jstr(js_text(js_get(n, "name"))), "[" + join_list(fnames) + "]");
+        return;
+    }
+    if (kind == "FieldAccess") {
+        cp_expr(ctx, js_get(n, "target"));
+        cp_emit1(ctx, "GET_FIELD", jstr(js_text(js_get(n, "field"))));
+        return;
+    }
+    if (kind == "IndexExpr") {
+        let target: JNode = js_get(n, "target");
+        let tt: string = target.it;
+        cp_expr(ctx, target);
+        cp_expr(ctx, js_get(n, "index"));
+        if (tt == "string") {
+            cp_emit0(ctx, "STRING_GET");
+            return;
+        }
+        if (ty_is_list(tt)) {
+            cp_emit0(ctx, "LIST_GET");
+            return;
+        }
+        if (ty_is_map(tt)) {
+            cp_emit0(ctx, "MAP_GET");
+            return;
+        }
+        throw "Tipe target tidak mendukung pengindeksan: " + tt;
+    }
+    throw "Ekspresi compiler tidak dikenal: " + kind;
+}
+
+fn cp_block(ctx: Ctx, body: list[JNode], loop: LoopCtx, try_depth: int) -> void {
+    let i: int = 0;
+    while (i < len(body)) {
+        cp_stmt(ctx, body[i], loop, try_depth);
+        i = i + 1;
+    }
+}
+
+fn cp_stmt(ctx: Ctx, s: JNode, loop: LoopCtx, try_depth: int) -> void {
+    let kind: string = js_text(js_get(s, "kind"));
+    if (kind == "Let") {
+        cp_expr(ctx, js_get(s, "value"));
+        cp_emit1(ctx, "STORE", jstr(js_text(js_get(s, "name"))));
+        return;
+    }
+    if (kind == "Assign") {
+        cp_expr(ctx, js_get(s, "value"));
+        cp_emit1(ctx, "STORE", jstr(js_text(js_get(s, "name"))));
+        return;
+    }
+    if (kind == "FieldAssign") {
+        cp_expr(ctx, js_get(s, "target"));
+        cp_expr(ctx, js_get(s, "value"));
+        cp_emit1(ctx, "SET_FIELD", jstr(js_text(js_get(s, "field"))));
+        return;
+    }
+    if (kind == "IndexAssign") {
+        let target: JNode = js_get(s, "target");
+        let tt: string = target.it;
+        cp_expr(ctx, target);
+        cp_expr(ctx, js_get(s, "index"));
+        cp_expr(ctx, js_get(s, "value"));
+        if (ty_is_list(tt)) {
+            cp_emit0(ctx, "LIST_SET");
+            return;
+        }
+        if (ty_is_map(tt)) {
+            cp_emit0(ctx, "MAP_SET");
+            return;
+        }
+        throw "Tipe target tidak mendukung penugasan indeks: " + tt;
+    }
+    if (kind == "Return") {
+        let v: JNode = js_get(s, "value");
+        if (js_is_null(v)) {
+            cp_emit1(ctx, "PUSH", "null");
+        } else {
+            cp_expr(ctx, v);
+        }
+        cp_emit0(ctx, "RETURN");
+        return;
+    }
+    if (kind == "ExprStmt") {
+        cp_expr(ctx, js_get(s, "value"));
+        cp_emit0(ctx, "POP");
+        return;
+    }
+    if (kind == "If") {
+        cp_expr(ctx, js_get(s, "condition"));
+        let fj: int = cp_emit1(ctx, "JUMP_IF_FALSE", "-1");
+        cp_block(ctx, js_get(s, "then_body").items, loop, try_depth);
+        let eb: JNode = js_get(s, "else_body");
+        if (!js_is_null(eb)) {
+            let ej: int = cp_emit1(ctx, "JUMP", "-1");
+            cp_patch(ctx, fj, len(ctx.code));
+            cp_block(ctx, eb.items, loop, try_depth);
+            cp_patch(ctx, ej, len(ctx.code));
+        } else {
+            cp_patch(ctx, fj, len(ctx.code));
+        }
+        return;
+    }
+    if (kind == "While") {
+        let start: int = len(ctx.code);
+        cp_expr(ctx, js_get(s, "condition"));
+        let end_jump: int = cp_emit1(ctx, "JUMP_IF_FALSE", "-1");
+        let lp: LoopCtx = LoopCtx { breaks: [], continues: [], try_depth: try_depth };
+        cp_block(ctx, js_get(s, "body").items, lp, try_depth);
+        cp_emit1(ctx, "JUMP", str(start));
+        let end_pc: int = len(ctx.code);
+        cp_patch(ctx, end_jump, end_pc);
+        let bi: int = 0;
+        while (bi < len(lp.breaks)) {
+            cp_patch(ctx, lp.breaks[bi], end_pc);
+            bi = bi + 1;
+        }
+        let ci: int = 0;
+        while (ci < len(lp.continues)) {
+            cp_patch(ctx, lp.continues[ci], start);
+            ci = ci + 1;
+        }
+        return;
+    }
+    if (kind == "For") {
+        let init: JNode = js_get(s, "init");
+        if (!js_is_null(init)) {
+            cp_stmt(ctx, init, loop, try_depth);
+        }
+        let start2: int = len(ctx.code);
+        let end_jump2: int = -1;
+        let cond: JNode = js_get(s, "condition");
+        if (!js_is_null(cond)) {
+            cp_expr(ctx, cond);
+            end_jump2 = cp_emit1(ctx, "JUMP_IF_FALSE", "-1");
+        }
+        let lp2: LoopCtx = LoopCtx { breaks: [], continues: [], try_depth: try_depth };
+        cp_block(ctx, js_get(s, "body").items, lp2, try_depth);
+        let step_pc: int = len(ctx.code);
+        let step: JNode = js_get(s, "step");
+        if (!js_is_null(step)) {
+            cp_stmt(ctx, step, loop, try_depth);
+        }
+        cp_emit1(ctx, "JUMP", str(start2));
+        let end_pc2: int = len(ctx.code);
+        if (end_jump2 >= 0) {
+            cp_patch(ctx, end_jump2, end_pc2);
+        }
+        let bi2: int = 0;
+        while (bi2 < len(lp2.breaks)) {
+            cp_patch(ctx, lp2.breaks[bi2], end_pc2);
+            bi2 = bi2 + 1;
+        }
+        let ci2: int = 0;
+        while (ci2 < len(lp2.continues)) {
+            cp_patch(ctx, lp2.continues[ci2], step_pc);
+            ci2 = ci2 + 1;
+        }
+        return;
+    }
+    if (kind == "Break") {
+        let k: int = try_depth - loop.try_depth;
+        while (k > 0) {
+            cp_emit0(ctx, "POP_TRY");
+            k = k - 1;
+        }
+        let idx: int = cp_emit1(ctx, "BREAK", "-1");
+        push(loop.breaks, idx);
+        return;
+    }
+    if (kind == "Continue") {
+        let k2: int = try_depth - loop.try_depth;
+        while (k2 > 0) {
+            cp_emit0(ctx, "POP_TRY");
+            k2 = k2 - 1;
+        }
+        let idx2: int = cp_emit1(ctx, "CONTINUE", "-1");
+        push(loop.continues, idx2);
+        return;
+    }
+    if (kind == "TryCatch") {
+        let setup: int = cp_emit1(ctx, "SETUP_TRY", "-1");
+        cp_block(ctx, js_get(s, "try_body").items, loop, try_depth + 1);
+        cp_emit0(ctx, "POP_TRY");
+        let je: int = cp_emit1(ctx, "JUMP", "-1");
+        let handler: int = len(ctx.code);
+        cp_patch(ctx, setup, handler);
+        cp_emit1(ctx, "STORE", jstr(js_text(js_get(s, "err_name"))));
+        cp_block(ctx, js_get(s, "catch_body").items, loop, try_depth);
+        cp_patch(ctx, je, len(ctx.code));
+        return;
+    }
+    if (kind == "Throw") {
+        cp_expr(ctx, js_get(s, "value"));
+        cp_emit0(ctx, "THROW");
+        return;
+    }
+    throw "Pernyataan compiler tidak dikenal: " + kind;
+}
+
+fn cp_function(node: JNode) -> string {
+    let ctx: Ctx = Ctx { code: [] };
+    let params: list[JNode] = js_get(node, "params").items;
+    let pnames: list[string] = [];
+    let ptypes: list[string] = [];
+    let i: int = 0;
+    while (i < len(params)) {
+        push(pnames, js_text(js_get(params[i], "name")));
+        push(ptypes, js_text(js_get(params[i], "type_name")));
+        i = i + 1;
+    }
+    let dummy: LoopCtx = LoopCtx { breaks: [], continues: [], try_depth: 0 };
+    cp_block(ctx, js_get(node, "body").items, dummy, 0);
+    cp_emit1(ctx, "PUSH", "null");
+    cp_emit0(ctx, "RETURN");
+    return "{\"code\":" + cp_code_json(ctx.code) + ",\"param_types\":" + cp_str_list(ptypes) + ",\"params\":" + cp_str_list(pnames) + ",\"return_type\":" + jstr(js_text(js_get(node, "return_type"))) + "}";
+}
+
+
+fn cp_record(rec: JNode) -> string {
+    let fields: list[JNode] = js_get(rec, "fields").items;
+    let parts: list[string] = [];
+    let i: int = 0;
+    while (i < len(fields)) {
+        push(parts, "{\"name\":" + jstr(js_text(js_get(fields[i], "name"))) + ",\"type\":" + jstr(js_text(js_get(fields[i], "type_name"))) + "}");
+        i = i + 1;
+    }
+    return "{\"fields\":[" + join_list(parts) + "]}";
+}
+
+fn cp_compile(ast: JNode) -> string {
+    let funcs: list[JNode] = js_get(ast, "functions").items;
+    let fmap: map[string, string] = {};
+    let fnames: list[string] = [];
+    let i: int = 0;
+    while (i < len(funcs)) {
+        let n: string = js_text(js_get(funcs[i], "name"));
+        fmap[n] = cp_function(funcs[i]);
+        push(fnames, n);
+        i = i + 1;
+    }
+    let sf: list[string] = cp_sort(fnames);
+    let fparts: list[string] = [];
+    i = 0;
+    while (i < len(sf)) {
+        push(fparts, jstr(sf[i]) + ":" + fmap[sf[i]]);
+        i = i + 1;
+    }
+    let recs: list[JNode] = js_get(ast, "records").items;
+    let rmap: map[string, string] = {};
+    let rnames: list[string] = [];
+    i = 0;
+    while (i < len(recs)) {
+        let rn: string = js_text(js_get(recs[i], "name"));
+        rmap[rn] = cp_record(recs[i]);
+        push(rnames, rn);
+        i = i + 1;
+    }
+    let sr: list[string] = cp_sort(rnames);
+    let rparts: list[string] = [];
+    i = 0;
+    while (i < len(sr)) {
+        push(rparts, jstr(sr[i]) + ":" + rmap[sr[i]]);
+        i = i + 1;
+    }
+    return "{\"entry\":\"main\",\"format\":\"RANCAGE-IR\",\"functions\":{" + join_list(fparts) + "},\"module\":" + jstr(js_text(js_get(ast, "module"))) + ",\"records\":{" + join_list(rparts) + "},\"version\":\"0.2\"}";
+}
+
+fn ir_dump(source: string, lang: string) -> string {
+    try {
+        let ast_text: string = ast_dump(source, lang);
+        let p: JParse = JParse { text: ast_text, i: 0 };
+        let ast: JNode = js_value(p);
+        ty_check(ast);
+        return cp_compile(ast);
+    } catch (e: string) {
+        return "ERROR:" + e;
+    }
+}
+
+

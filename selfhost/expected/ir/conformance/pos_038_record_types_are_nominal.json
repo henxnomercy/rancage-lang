@@ -1,0 +1,115 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "module": "main",
+  "entry": "main",
+  "records": {
+    "Point": {
+      "fields": [
+        {
+          "name": "x",
+          "type": "int"
+        }
+      ]
+    },
+    "Other": {
+      "fields": [
+        {
+          "name": "x",
+          "type": "int"
+        }
+      ]
+    }
+  },
+  "functions": {
+    "main": {
+      "params": [],
+      "param_types": [],
+      "return_type": "int",
+      "code": [
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "MAKE_RECORD",
+          "Point",
+          [
+            "x"
+          ]
+        ],
+        [
+          "STORE",
+          "a"
+        ],
+        [
+          "PUSH",
+          1
+        ],
+        [
+          "MAKE_RECORD",
+          "Other",
+          [
+            "x"
+          ]
+        ],
+        [
+          "STORE",
+          "b"
+        ],
+        [
+          "LOAD",
+          "a"
+        ],
+        [
+          "LOAD",
+          "b"
+        ],
+        [
+          "EQ"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "LOAD",
+          "a"
+        ],
+        [
+          "LOAD",
+          "b"
+        ],
+        [
+          "NE"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "POP"
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "RETURN"
+        ],
+        [
+          "PUSH",
+          null
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  }
+}

@@ -1,0 +1,58 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "PUSH",
+          10
+        ],
+        [
+          "PUSH",
+          20
+        ],
+        [
+          "MAKE_RECORD",
+          "Point",
+          [
+            "x",
+            "y"
+          ]
+        ],
+        [
+          "STORE",
+          "p"
+        ],
+        [
+          "LOAD",
+          "p"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {
+    "Point": {
+      "fields": [
+        {
+          "name": "x",
+          "type": "int"
+        },
+        {
+          "name": "y",
+          "type": "int"
+        }
+      ]
+    }
+  }
+}

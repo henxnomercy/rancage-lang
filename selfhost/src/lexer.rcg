@@ -1,0 +1,311 @@
+// RANCAGE self-hosted lexer (S3).
+// No module, no import, no main: selfhost/host concatenates the sources and
+// appends a generated main. Tokens are records. ASCII only.
+//
+// Port of src/rancage/lexer.py. Token kind/value/line/column and the decoded
+// string value match the Python reference exactly.
+
+record Token {
+    kind: string;
+    value: string;
+    line: int;
+    column: int;
+    end_line: int;
+    end_column: int;
+}
+
+record LexState {
+    source: string;
+    lang: string;
+    i: int;
+    line: int;
+    column: int;
+    tokens: list[Token];
+}
+
+fn lx_peek(st: LexState, off: int) -> string {
+    let p: int = st.i + off;
+    if (p >= len(st.source)) {
+        return "";
+    }
+    return st.source[p];
+}
+
+fn lx_advance(st: LexState) -> string {
+    let ch: string = lx_peek(st, 0);
+    if (ch == "") {
+        return ch;
+    }
+    st.i = st.i + 1;
+    if (ch == "\n") {
+        st.line = st.line + 1;
+        st.column = 1;
+    } else {
+        st.column = st.column + 1;
+    }
+    return ch;
+}
+
+fn lx_add(st: LexState, kind: string, value: string, line: int, column: int) -> void {
+    push(st.tokens, Token {
+        kind: kind,
+        value: value,
+        line: line,
+        column: column,
+        end_line: st.line,
+        end_column: st.column
+    });
+}
+
+fn lx_is_space(ch: string) -> bool {
+    if (ch == " ") { return true; }
+    if (ch == "\t") { return true; }
+    if (ch == "\r") { return true; }
+    if (ch == "\n") { return true; }
+    return false;
+}
+
+fn lx_is_digit(ch: string) -> bool {
+    if (ch == "") { return false; }
+    let c: int = ord(ch);
+    return c >= 48 && c <= 57;
+}
+
+fn lx_is_alpha(ch: string) -> bool {
+    if (ch == "") { return false; }
+    let c: int = ord(ch);
+    if (c >= 65 && c <= 90) { return true; }
+    if (c >= 97 && c <= 122) { return true; }
+    return ch == "_";
+}
+
+fn lx_is_alnum(ch: string) -> bool {
+    if (lx_is_alpha(ch)) { return true; }
+    return lx_is_digit(ch);
+}
+
+fn lx_keyword_kind(word: string, lang: string) -> string {
+    // EN mode emits every word as IDENT; only SU maps keywords to kinds.
+    if (lang != "su") {
+        return "IDENT";
+    }
+    if (word == "modul") { return "MODULE"; }
+    if (word == "mawa") { return "IMPORT"; }
+    if (word == "pungsi") { return "FN"; }
+    if (word == "pasang") { return "LET"; }
+    if (word == "tetep") { return "CONST"; }
+    if (word == "balik") { return "RETURN"; }
+    if (word == "lamun") { return "IF"; }
+    if (word == "lain") { return "ELSE"; }
+    if (word == "salila") { return "WHILE"; }
+    if (word == "pikeun") { return "FOR"; }
+    if (word == "wangun") { return "RECORD"; }
+    if (word == "coba") { return "TRY"; }
+    if (word == "tewak") { return "CATCH"; }
+    if (word == "balang") { return "THROW"; }
+    if (word == "eureun") { return "BREAK"; }
+    if (word == "tuluy") { return "CONTINUE"; }
+    if (word == "dina") { return "IN"; }
+    if (word == "bener") { return "TRUE"; }
+    if (word == "salah") { return "FALSE"; }
+    if (word == "kosong") { return "NULL"; }
+    return "IDENT";
+}
+
+fn lx_is_double(ch: string, nx: string) -> bool {
+    let two: string = ch + nx;
+    if (two == "->") { return true; }
+    if (two == "==") { return true; }
+    if (two == "!=") { return true; }
+    if (two == "<=") { return true; }
+    if (two == ">=") { return true; }
+    if (two == "&&") { return true; }
+    if (two == "||") { return true; }
+    return false;
+}
+
+fn lx_is_single(ch: string) -> bool {
+    if (ch == "") { return false; }
+    let c: int = ord(ch);
+    // {}():,;+-*/%=<>![]?.
+    if (c == 123) { return true; }
+    if (c == 125) { return true; }
+    if (c == 40) { return true; }
+    if (c == 41) { return true; }
+    if (c == 58) { return true; }
+    if (c == 44) { return true; }
+    if (c == 59) { return true; }
+    if (c == 43) { return true; }
+    if (c == 45) { return true; }
+    if (c == 42) { return true; }
+    if (c == 47) { return true; }
+    if (c == 37) { return true; }
+    if (c == 61) { return true; }
+    if (c == 60) { return true; }
+    if (c == 62) { return true; }
+    if (c == 33) { return true; }
+    if (c == 91) { return true; }
+    if (c == 93) { return true; }
+    if (c == 63) { return true; }
+    if (c == 46) { return true; }
+    return false;
+}
+
+fn lx_unicode_escape(ch: string) -> string {
+    let c: int = ord(ch);
+    if (c == 34) { return "\\\""; }
+    if (c == 92) { return "\\\\"; }
+    if (c == 10) { return "\\n"; }
+    if (c == 13) { return "\\r"; }
+    if (c == 9) { return "\\t"; }
+    return "\\" + ch;
+}
+
+fn lx_string_value(raw: string, line: int, column: int) -> string {
+    // raw excludes the surrounding quotes but keeps backslash escapes.
+    // Decode exactly like the Python lexer.
+    let out: string = "";
+    let i: int = 0;
+    while (i < len(raw)) {
+        let c: string = raw[i];
+        if (c == "\\") {
+            let esc: string = "";
+            if (i + 1 < len(raw)) {
+                esc = raw[i + 1];
+            }
+            i = i + 2;
+            if (esc == "n") {
+                out = out + "\n";
+            } else {
+                if (esc == "r") {
+                    out = out + "\r";
+                } else {
+                    if (esc == "t") {
+                        out = out + "\t";
+                    } else {
+                        if (esc == "\"") {
+                            out = out + "\"";
+                        } else {
+                            if (esc == "\\") {
+                                out = out + "\\";
+                            } else {
+                                throw "Escape sequence tidak dikenal: \\" + esc;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            out = out + c;
+            i = i + 1;
+        }
+    }
+    return out;
+}
+
+fn lex_tokenize(source: string, lang: string) -> list[Token] {
+    if (lang != "en" && lang != "su") {
+        throw "Preset bahasa tidak didukung: '" + lang + "'";
+    }
+    let st: LexState = LexState {
+        source: source,
+        lang: lang,
+        i: 0,
+        line: 1,
+        column: 1,
+        tokens: []
+    };
+    while (lx_peek(st, 0) != "") {
+        let ch: string = lx_peek(st, 0);
+        if (lx_is_space(ch)) {
+            lx_advance(st);
+            continue;
+        }
+        if (ch == "/" && lx_peek(st, 1) == "/") {
+            while (lx_peek(st, 0) != "\n" && lx_peek(st, 0) != "") {
+                lx_advance(st);
+            }
+            continue;
+        }
+        if (ch == "/" && lx_peek(st, 1) == "*") {
+            let sl: int = st.line;
+            let sc: int = st.column;
+            lx_advance(st);
+            lx_advance(st);
+            while (!(lx_peek(st, 0) == "*" && lx_peek(st, 1) == "/")) {
+                if (lx_peek(st, 0) == "") {
+                    throw "Komentar blok tidak ditutup";
+                }
+                lx_advance(st);
+            }
+            lx_advance(st);
+            lx_advance(st);
+            continue;
+        }
+        let line: int = st.line;
+        let col: int = st.column;
+        if (lx_is_alpha(ch)) {
+            let alpha_chars: string = "";
+            while (lx_is_alnum(lx_peek(st, 0))) {
+                alpha_chars = alpha_chars + lx_advance(st);
+            }
+            lx_add(st, lx_keyword_kind(alpha_chars, st.lang), alpha_chars, line, col);
+            continue;
+        }
+        if (lx_is_digit(ch)) {
+            let num_chars: string = "";
+            while (lx_is_digit(lx_peek(st, 0))) {
+                num_chars = num_chars + lx_advance(st);
+            }
+            let num_kind: string = "INT";
+            if (lx_peek(st, 0) == "." && lx_is_digit(lx_peek(st, 1))) {
+                num_kind = "FLOAT";
+                num_chars = num_chars + lx_advance(st);
+                while (lx_is_digit(lx_peek(st, 0))) {
+                    num_chars = num_chars + lx_advance(st);
+                }
+            }
+            lx_add(st, num_kind, num_chars, line, col);
+            continue;
+        }
+        if (ch == "\"") {
+            lx_advance(st);
+            let str_chars: string = "";
+            while (lx_peek(st, 0) != "\"" && lx_peek(st, 0) != "") {
+                let str_c: string = lx_advance(st);
+                if (str_c == "\n") {
+                    throw "String tidak boleh melewati baris";
+                }
+                if (str_c == "\\") {
+                    str_chars = str_chars + "\\";
+                    if (lx_peek(st, 0) != "") {
+                        str_chars = str_chars + lx_advance(st);
+                    }
+                } else {
+                    str_chars = str_chars + str_c;
+                }
+            }
+            if (lx_peek(st, 0) != "\"") {
+                throw "String tidak ditutup";
+            }
+            lx_advance(st);
+            lx_add(st, "STRING", lx_string_value(str_chars, line, col), line, col);
+            continue;
+        }
+        if (lx_is_double(ch, lx_peek(st, 1))) {
+            let two: string = ch + lx_peek(st, 1);
+            lx_advance(st);
+            lx_advance(st);
+            lx_add(st, "SYMBOL", two, line, col);
+            continue;
+        }
+        if (lx_is_single(ch)) {
+            lx_advance(st);
+            lx_add(st, "SYMBOL", ch, line, col);
+            continue;
+        }
+        throw "Karakter tidak dikenal: '" + ch + "'";
+    }
+    lx_add(st, "EOF", "", st.line, st.column);
+    return st.tokens;
+}

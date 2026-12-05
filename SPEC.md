@@ -200,7 +200,7 @@ Host values are used under strict validation: Python `int` bounded to signed 64-
 | Instruction steps | 1,000,000 (overridable, see below) |
 | Call depth | 128 (overridable, see below) |
 | Collection size | 100,000 elements/entries |
-| String length | 1,000,000 |
+| String length | 10_000_000 |
 | Allocated units | 2,000,000 (overridable, see below) |
 | Functions / record types | 10,000 each |
 | Instructions per function | 1,000,000 |

@@ -1,0 +1,941 @@
+// RANCAGE self-hosted parser (S3) + canonical AST JSON emitter.
+// No module, no import, no main. Depends on lexer.rcg (Token, lex_tokenize).
+// ASCII only. Port of src/rancage/parser.py and dump.py.
+//
+// The canonical JSON is built directly because RANCAGE has no sum/any type, so
+// a traversable heterogeneous AST cannot be typed. The node builders below emit
+// the exact byte layout of dump.py: compact, keys sorted by code point,
+// ensure_ascii, float text via str(float) with the dump.py post-processing.
+//
+// Entry point for the host: ast_dump(source, lang) -> canonical JSON text
+// (no trailing newline; the host's print supplies the single LF).
+
+record PState {
+    tokens: list[Token];
+    i: int;
+    lang: string;
+}
+
+record Node {
+    json: string;
+    kind: string;
+    line: int;
+    column: int;
+    end_line: int;
+    end_column: int;
+    name: string;
+    field: string;
+    target: string;
+    index: string;
+}
+
+record SP {
+    line: int;
+    column: int;
+    end_line: int;
+    end_column: int;
+}
+
+record LetParts {
+    name: string;
+    type_json: string;
+    value_json: string;
+    is_const: bool;
+}
+
+// ---------------------------------------------------------------------------
+// Canonical JSON helpers (mirror dump.py)
+// ---------------------------------------------------------------------------
+
+fn j_hex_digit(n: int) -> string {
+    if (n == 0) { return "0"; }
+    if (n == 1) { return "1"; }
+    if (n == 2) { return "2"; }
+    if (n == 3) { return "3"; }
+    if (n == 4) { return "4"; }
+    if (n == 5) { return "5"; }
+    if (n == 6) { return "6"; }
+    if (n == 7) { return "7"; }
+    if (n == 8) { return "8"; }
+    if (n == 9) { return "9"; }
+    if (n == 10) { return "a"; }
+    if (n == 11) { return "b"; }
+    if (n == 12) { return "c"; }
+    if (n == 13) { return "d"; }
+    if (n == 14) { return "e"; }
+    return "f";
+}
+
+fn j_hex4(n: int) -> string {
+    let a: int = int(n / 4096);
+    let r1: int = n % 4096;
+    let b: int = int(r1 / 256);
+    let r2: int = r1 % 256;
+    let c: int = int(r2 / 16);
+    let d: int = r2 % 16;
+    return j_hex_digit(a) + j_hex_digit(b) + j_hex_digit(c) + j_hex_digit(d);
+}
+
+fn j_char_body(ch: string) -> string {
+    let cp: int = ord(ch);
+    if (cp == 34) { return "\\\""; }
+    if (cp == 92) { return "\\\\"; }
+    if (cp == 8) { return "\\b"; }
+    if (cp == 12) { return "\\f"; }
+    if (cp == 10) { return "\\n"; }
+    if (cp == 13) { return "\\r"; }
+    if (cp == 9) { return "\\t"; }
+    if (cp >= 32 && cp <= 126) { return ch; }
+    if (cp <= 65535) { return "\\u" + j_hex4(cp); }
+    let v: int = cp - 65536;
+    let hi: int = 55296 + int(v / 1024);
+    let lo: int = 56320 + (v % 1024);
+    return "\\u" + j_hex4(hi) + "\\u" + j_hex4(lo);
+}
+
+fn jstr(s: string) -> string {
+    let out: string = "\"";
+    let i: int = 0;
+    while (i < len(s)) {
+        out = out + j_char_body(s[i]);
+        i = i + 1;
+    }
+    return out + "\"";
+}
+
+fn j_contains(s: string, ch: string) -> bool {
+    let i: int = 0;
+    while (i < len(s)) {
+        if (s[i] == ch) { return true; }
+        i = i + 1;
+    }
+    return false;
+}
+
+fn j_index_of(s: string, ch: string) -> int {
+    let i: int = 0;
+    while (i < len(s)) {
+        if (s[i] == ch) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn jfloat(x: float) -> string {
+    let t: string = str(x);
+    if (j_contains(t, "e")) {
+        let idx: int = j_index_of(t, "e");
+        let mant: string = slice(t, 0, idx);
+        let expo: string = slice(t, idx + 1, len(t) - idx - 1);
+        if (!j_contains(mant, ".")) {
+            mant = mant + ".0";
+        }
+        return mant + "e" + expo;
+    }
+    if (!j_contains(t, ".")) {
+        t = t + ".0";
+    }
+    return t;
+}
+
+fn span_json(sp: SP) -> string {
+    return "{\"column\":" + str(sp.column) + ",\"end_column\":" + str(sp.end_column) + ",\"end_line\":" + str(sp.end_line) + ",\"kind\":\"Span\",\"line\":" + str(sp.line) + "}";
+}
+
+fn join_list(items: list[string]) -> string {
+    let out: string = "";
+    let i: int = 0;
+    while (i < len(items)) {
+        if (i > 0) { out = out + ","; }
+        out = out + items[i];
+        i = i + 1;
+    }
+    return out;
+}
+
+fn lj(items: list[string]) -> string {
+    return "[" + join_list(items) + "]";
+}
+
+
+// ---------------------------------------------------------------------------
+// Node builders. Key order is the code-point order canonical_json uses.
+// ---------------------------------------------------------------------------
+
+fn n_param(sp: SP, name: string, type_name: string) -> string {
+    return "{\"kind\":\"Param\",\"name\":" + jstr(name) + ",\"span\":" + span_json(sp) + ",\"type_name\":" + jstr(type_name) + "}";
+}
+
+fn n_field_decl(sp: SP, name: string, type_name: string) -> string {
+    return "{\"kind\":\"FieldDecl\",\"name\":" + jstr(name) + ",\"span\":" + span_json(sp) + ",\"type_name\":" + jstr(type_name) + "}";
+}
+
+fn n_field_init(sp: SP, name: string, value_json: string) -> string {
+    return "{\"kind\":\"FieldInit\",\"name\":" + jstr(name) + ",\"span\":" + span_json(sp) + ",\"value\":" + value_json + "}";
+}
+
+fn n_record_decl(sp: SP, name: string, fields_json: string) -> string {
+    return "{\"fields\":" + fields_json + ",\"kind\":\"RecordDecl\",\"name\":" + jstr(name) + ",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_import_decl(sp: SP, path: string) -> string {
+    return "{\"kind\":\"ImportDecl\",\"path\":" + jstr(path) + ",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_function(sp: SP, name: string, params_json: string, return_type: string, body_json: string) -> string {
+    return "{\"body\":" + body_json + ",\"kind\":\"Function\",\"name\":" + jstr(name) + ",\"params\":" + params_json + ",\"return_type\":" + jstr(return_type) + ",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_program(functions_json: string, imports_json: string, module_name: string, records_json: string, sp: SP) -> string {
+    return "{\"functions\":" + functions_json + ",\"imports\":" + imports_json + ",\"kind\":\"Program\",\"module\":" + jstr(module_name) + ",\"records\":" + records_json + ",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_let(sp: SP, name: string, type_json: string, value_json: string, is_const: bool) -> string {
+    let flag: string = "false";
+    if (is_const) { flag = "true"; }
+    return "{\"is_const\":" + flag + ",\"kind\":\"Let\",\"name\":" + jstr(name) + ",\"span\":" + span_json(sp) + ",\"type_name\":" + type_json + ",\"value\":" + value_json + "}";
+}
+
+fn n_assign(sp: SP, name: string, value_json: string) -> string {
+    return "{\"kind\":\"Assign\",\"name\":" + jstr(name) + ",\"span\":" + span_json(sp) + ",\"value\":" + value_json + "}";
+}
+
+fn n_field_assign(sp: SP, target: string, field: string, value_json: string) -> string {
+    return "{\"field\":" + jstr(field) + ",\"kind\":\"FieldAssign\",\"span\":" + span_json(sp) + ",\"target\":" + target + ",\"value\":" + value_json + "}";
+}
+
+fn n_index_assign(sp: SP, target: string, index: string, value_json: string) -> string {
+    return "{\"index\":" + index + ",\"kind\":\"IndexAssign\",\"span\":" + span_json(sp) + ",\"target\":" + target + ",\"value\":" + value_json + "}";
+}
+
+fn n_return(sp: SP, value_json: string) -> string {
+    return "{\"kind\":\"Return\",\"span\":" + span_json(sp) + ",\"value\":" + value_json + "}";
+}
+
+fn n_expr_stmt(sp: SP, value_json: string) -> string {
+    return "{\"kind\":\"ExprStmt\",\"span\":" + span_json(sp) + ",\"value\":" + value_json + "}";
+}
+
+fn n_if(sp: SP, condition: string, then_json: string, else_json: string) -> string {
+    return "{\"condition\":" + condition + ",\"else_body\":" + else_json + ",\"kind\":\"If\",\"span\":" + span_json(sp) + ",\"then_body\":" + then_json + "}";
+}
+
+fn n_while(sp: SP, condition: string, body_json: string) -> string {
+    return "{\"body\":" + body_json + ",\"condition\":" + condition + ",\"kind\":\"While\",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_for(sp: SP, init_json: string, condition: string, step_json: string, body_json: string) -> string {
+    return "{\"body\":" + body_json + ",\"condition\":" + condition + ",\"init\":" + init_json + ",\"kind\":\"For\",\"span\":" + span_json(sp) + ",\"step\":" + step_json + "}";
+}
+
+fn n_try(sp: SP, try_body: string, err_name: string, err_type: string, catch_body: string) -> string {
+    return "{\"catch_body\":" + catch_body + ",\"err_name\":" + jstr(err_name) + ",\"err_type\":" + jstr(err_type) + ",\"kind\":\"TryCatch\",\"span\":" + span_json(sp) + ",\"try_body\":" + try_body + "}";
+}
+
+fn n_throw(sp: SP, value_json: string) -> string {
+    return "{\"kind\":\"Throw\",\"span\":" + span_json(sp) + ",\"value\":" + value_json + "}";
+}
+
+fn n_break(sp: SP) -> string {
+    return "{\"kind\":\"Break\",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_continue(sp: SP) -> string {
+    return "{\"kind\":\"Continue\",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_literal(sp: SP, type_name: string, value_json: string) -> string {
+    return "{\"kind\":\"Literal\",\"span\":" + span_json(sp) + ",\"type_name\":" + jstr(type_name) + ",\"value\":" + value_json + "}";
+}
+
+fn n_null(sp: SP) -> string {
+    return "{\"kind\":\"NullLiteral\",\"span\":" + span_json(sp) + ",\"type_name\":\"null\",\"value\":null}";
+}
+
+fn n_name(sp: SP, value: string) -> string {
+    return "{\"kind\":\"Name\",\"span\":" + span_json(sp) + ",\"value\":" + jstr(value) + "}";
+}
+
+fn n_unary(sp: SP, op: string, operand: string) -> string {
+    return "{\"kind\":\"Unary\",\"op\":" + jstr(op) + ",\"operand\":" + operand + ",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_binary(sp: SP, left: string, op: string, right: string) -> string {
+    return "{\"kind\":\"Binary\",\"left\":" + left + ",\"op\":" + jstr(op) + ",\"right\":" + right + ",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_call(sp: SP, name: string, args_json: string) -> string {
+    return "{\"args\":" + args_json + ",\"kind\":\"Call\",\"name\":" + jstr(name) + ",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_field_access(sp: SP, target: string, field: string) -> string {
+    return "{\"field\":" + jstr(field) + ",\"kind\":\"FieldAccess\",\"span\":" + span_json(sp) + ",\"target\":" + target + "}";
+}
+
+fn n_index_expr(sp: SP, target: string, index: string) -> string {
+    return "{\"index\":" + index + ",\"kind\":\"IndexExpr\",\"span\":" + span_json(sp) + ",\"target\":" + target + "}";
+}
+
+fn n_list(sp: SP, elements_json: string) -> string {
+    return "{\"elements\":" + elements_json + ",\"kind\":\"ListLiteral\",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_record_init(sp: SP, name: string, fields_json: string) -> string {
+    return "{\"fields\":" + fields_json + ",\"kind\":\"RecordInit\",\"name\":" + jstr(name) + ",\"span\":" + span_json(sp) + "}";
+}
+
+fn n_map(sp: SP, entries_json: string) -> string {
+    return "{\"entries\":" + entries_json + ",\"kind\":\"MapLiteral\",\"span\":" + span_json(sp) + "}";
+}
+
+
+// ---------------------------------------------------------------------------
+// Parser state and token helpers (mirror parser.py)
+// ---------------------------------------------------------------------------
+
+fn p_canon_kind(kind: string) -> string {
+    if (kind == "MODULE") { return "module"; }
+    if (kind == "IMPORT") { return "import"; }
+    if (kind == "FN") { return "fn"; }
+    if (kind == "LET") { return "let"; }
+    if (kind == "CONST") { return "const"; }
+    if (kind == "RETURN") { return "return"; }
+    if (kind == "IF") { return "if"; }
+    if (kind == "ELSE") { return "else"; }
+    if (kind == "WHILE") { return "while"; }
+    if (kind == "FOR") { return "for"; }
+    if (kind == "RECORD") { return "record"; }
+    if (kind == "TRY") { return "try"; }
+    if (kind == "CATCH") { return "catch"; }
+    if (kind == "THROW") { return "throw"; }
+    if (kind == "BREAK") { return "break"; }
+    if (kind == "CONTINUE") { return "continue"; }
+    if (kind == "IN") { return "in"; }
+    if (kind == "TRUE") { return "true"; }
+    if (kind == "FALSE") { return "false"; }
+    if (kind == "NULL") { return "null"; }
+    return "";
+}
+
+fn p_is_canon_kind(kind: string) -> bool {
+    return p_canon_kind(kind) != "";
+}
+
+fn p_canon(tok: Token) -> string {
+    let c: string = p_canon_kind(tok.kind);
+    if (c != "") { return c; }
+    if (tok.kind == "IDENT") { return tok.value; }
+    if (tok.kind == "SYMBOL") { return tok.value; }
+    return "";
+}
+
+fn p_is_keyword_en(word: string) -> bool {
+    if (word == "module") { return true; }
+    if (word == "import") { return true; }
+    if (word == "fn") { return true; }
+    if (word == "let") { return true; }
+    if (word == "const") { return true; }
+    if (word == "return") { return true; }
+    if (word == "if") { return true; }
+    if (word == "else") { return true; }
+    if (word == "while") { return true; }
+    if (word == "for") { return true; }
+    if (word == "record") { return true; }
+    if (word == "try") { return true; }
+    if (word == "catch") { return true; }
+    if (word == "throw") { return true; }
+    if (word == "break") { return true; }
+    if (word == "continue") { return true; }
+    if (word == "in") { return true; }
+    return false;
+}
+
+fn p_is_reserved(word: string) -> bool {
+    if (p_is_keyword_en(word)) { return true; }
+    if (word == "true") { return true; }
+    if (word == "false") { return true; }
+    if (word == "null") { return true; }
+    return false;
+}
+
+fn p_cur(p: PState) -> Token {
+    return p.tokens[p.i];
+}
+
+fn p_end_tok(p: PState) -> Token {
+    if (p.i > 0) { return p.tokens[p.i - 1]; }
+    return p.tokens[0];
+}
+
+fn sp_make(line: int, column: int, end_line: int, end_column: int) -> SP {
+    return SP { line: line, column: column, end_line: end_line, end_column: end_column };
+}
+
+fn mk_node(json: string, kind: string, sp: SP) -> Node {
+    return Node {
+        json: json, kind: kind, line: sp.line, column: sp.column,
+        end_line: sp.end_line, end_column: sp.end_column,
+        name: "", field: "", target: "", index: ""
+    };
+}
+
+fn p_span(p: PState, line: int, column: int) -> SP {
+    let e: Token = p_end_tok(p);
+    return sp_make(line, column, e.end_line, e.end_column);
+}
+
+fn p_advance(p: PState) -> Token {
+    let tok: Token = p_cur(p);
+    if (tok.kind != "EOF") { p.i = p.i + 1; }
+    return tok;
+}
+
+fn p_check(p: PState, value: string) -> bool {
+    return p_canon(p_cur(p)) == value;
+}
+
+fn p_match(p: PState, value: string) -> bool {
+    if (p_check(p, value)) {
+        p_advance(p);
+        return true;
+    }
+    return false;
+}
+
+fn p_expect(p: PState, value: string, msg: string) -> Token {
+    if (p_check(p, value)) { return p_advance(p); }
+    let tok: Token = p_cur(p);
+    if (msg != "") { throw msg; }
+    throw "Diharapkan '" + value + "', ditemukan '" + tok.value + "'";
+}
+
+fn p_identifier(p: PState, msg: string) -> Token {
+    let tok: Token = p_cur(p);
+    if (tok.kind != "IDENT" || p_is_reserved(tok.value)) {
+        throw msg;
+    }
+    return p_advance(p);
+}
+
+fn p_type_expr(p: PState, depth: int) -> string {
+    if (depth > 64) {
+        throw "Batas kedalaman tipe terlampaui";
+    }
+    let base: string = "";
+    if (p_match(p, "list")) {
+        p_expect(p, "[", "");
+        let elem: string = p_type_expr(p, depth + 1);
+        p_expect(p, "]", "");
+        base = "list[" + elem + "]";
+    } else {
+        if (p_match(p, "map")) {
+            p_expect(p, "[", "");
+            let key_tok: Token = p_identifier(p, "Diharapkan 'string' sebagai key map");
+            if (key_tok.value != "string") {
+                throw "Key map saat ini hanya mendukung 'string'";
+            }
+            p_expect(p, ",", "");
+            let val: string = p_type_expr(p, depth + 1);
+            p_expect(p, "]", "");
+            base = "map[string, " + val + "]";
+        } else {
+            base = p_identifier(p, "Diharapkan tipe").value;
+        }
+    }
+    if (p_match(p, "?")) {
+        base = base + "?";
+    }
+    return base;
+}
+
+fn p_float_text(text: string) -> float {
+    let dot: int = j_index_of(text, ".");
+    let ipart: string = slice(text, 0, dot);
+    let fpart: string = slice(text, dot + 1, len(text) - dot - 1);
+    let v: float = 0.0;
+    let i: int = 0;
+    while (i < len(ipart)) {
+        let d: int = int(ipart[i]);
+        v = v * 10.0 + d * 1.0;
+        i = i + 1;
+    }
+    let fr: float = 0.0;
+    let scale: float = 1.0;
+    let j: int = 0;
+    while (j < len(fpart)) {
+        let d2: int = int(fpart[j]);
+        fr = fr * 10.0 + d2 * 1.0;
+        scale = scale * 10.0;
+        j = j + 1;
+    }
+    return v + fr / scale;
+}
+
+fn p_precedence(op: string) -> int {
+    let dash: string = chr(45);
+    if (op == "||") { return 1; }
+    if (op == "&&") { return 2; }
+    if (op == "==") { return 3; }
+    if (op == "!=") { return 3; }
+    if (op == "<") { return 4; }
+    if (op == "<=") { return 4; }
+    if (op == ">") { return 4; }
+    if (op == ">=") { return 4; }
+    if (op == "in") { return 4; }
+    if (op == "+") { return 5; }
+    if (op == dash) { return 5; }
+    if (op == "*") { return 6; }
+    if (op == "/") { return 6; }
+    if (op == "%") { return 6; }
+    return 0;
+}
+
+fn p_expr(p: PState, min_prec: int) -> Node {
+    let bang: string = chr(33);
+    let dash: string = chr(45);
+    let tok: Token = p_advance(p);
+    let left: Node = mk_node("", "?", sp_make(0, 0, 0, 0));
+    if (tok.value == bang || tok.value == dash) {
+        let operand: Node = p_expr(p, 7);
+        let spu: SP = p_span(p, tok.line, tok.column);
+        left = mk_node(n_unary(spu, tok.value, operand.json), "Unary", spu);
+    } else {
+        if (tok.value == chr(40)) {
+            let inner: Node = p_expr(p, 1);
+            p_expect(p, ")", "");
+            left = inner;
+        } else {
+            if (tok.kind == "INT") {
+                let spi: SP = p_span(p, tok.line, tok.column);
+                left = mk_node(n_literal(spi, "int", str(int(tok.value))), "Literal", spi);
+            } else {
+                if (tok.kind == "FLOAT") {
+                    let spf: SP = p_span(p, tok.line, tok.column);
+                    left = mk_node(n_literal(spf, "float", jfloat(p_float_text(tok.value))), "Literal", spf);
+                } else {
+                    if (tok.kind == "STRING") {
+                        let sps: SP = p_span(p, tok.line, tok.column);
+                        left = mk_node(n_literal(sps, "string", jstr(tok.value)), "Literal", sps);
+                    } else {
+                        if (tok.kind == "TRUE" || tok.kind == "FALSE" || (tok.kind == "IDENT" && (tok.value == "true" || tok.value == "false"))) {
+                            let spb: SP = p_span(p, tok.line, tok.column);
+                            let bv: string = "false";
+                            if (p_canon(tok) == "true") { bv = "true"; }
+                            left = mk_node(n_literal(spb, "bool", bv), "Literal", spb);
+                        } else {
+                            if (tok.kind == "NULL" || (tok.kind == "IDENT" && tok.value == "null")) {
+                                let spn: SP = p_span(p, tok.line, tok.column);
+                                left = mk_node(n_null(spn), "NullLiteral", spn);
+                            } else {
+                                if (p_is_canon_kind(tok.kind)) {
+                                    throw "Keyword '" + tok.value + "' tidak bisa digunakan dalam ekspresi";
+                                } else {
+                                    if (tok.value == "[") {
+                                        left = p_list_literal(p, tok);
+                                    } else {
+                                        if (tok.value == "{") {
+                                            left = p_map_literal(p, tok);
+                                        } else {
+                                            if (tok.kind == "IDENT") {
+                                                left = p_name_or_call(p, tok);
+                                            } else {
+                                                throw "Diharapkan ekspresi, ditemukan '" + tok.value + "'";
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Postfix: field access and indexing.
+    while (true) {
+        if (p_match(p, ".")) {
+            let field_tok: Token = p_identifier(p, "Diharapkan nama field");
+            let sp2: SP = p_span(p, field_tok.line, field_tok.column);
+            let node: Node = mk_node(n_field_access(sp2, left.json, field_tok.value), "FieldAccess", sp2);
+            node.target = left.json;
+            node.field = field_tok.value;
+            left = node;
+        } else {
+            if (p_check(p, "[")) {
+                let bracket_tok: Token = p_advance(p);
+                let idx: Node = p_expr(p, 1);
+                p_expect(p, "]", "");
+                let sp3: SP = p_span(p, bracket_tok.line, bracket_tok.column);
+                let node2: Node = mk_node(n_index_expr(sp3, left.json, idx.json), "IndexExpr", sp3);
+                node2.target = left.json;
+                node2.index = idx.json;
+                left = node2;
+            } else {
+                break;
+            }
+        }
+    }
+    // Binary operators by precedence.
+    while (true) {
+        let op: string = p_canon(p_cur(p));
+        let prec: int = p_precedence(op);
+        if (prec < min_prec) { break; }
+        let op_tok: Token = p_advance(p);
+        let right: Node = p_expr(p, prec + 1);
+        let sp4: SP = p_span(p, op_tok.line, op_tok.column);
+        left = mk_node(n_binary(sp4, left.json, op, right.json), "Binary", sp4);
+    }
+    return left;
+}
+
+
+fn p_list_literal(p: PState, tok: Token) -> Node {
+    let elements: list[string] = [];
+    if (!p_check(p, "]")) {
+        while (true) {
+            push(elements, p_expr(p, 1).json);
+            if (!p_match(p, ",")) { break; }
+            if (p_check(p, "]")) { break; }
+        }
+    }
+    p_expect(p, "]", "");
+    let sp: SP = p_span(p, tok.line, tok.column);
+    return mk_node(n_list(sp, lj(elements)), "ListLiteral", sp);
+}
+
+fn p_map_literal(p: PState, tok: Token) -> Node {
+    let entries: list[string] = [];
+    if (!p_check(p, "}")) {
+        while (true) {
+            let key: Node = p_expr(p, 1);
+            p_expect(p, ":", "");
+            let val: Node = p_expr(p, 1);
+            push(entries, "[" + key.json + "," + val.json + "]");
+            if (!p_match(p, ",")) { break; }
+            if (p_check(p, "}")) { break; }
+        }
+    }
+    p_expect(p, "}", "");
+    let sp: SP = p_span(p, tok.line, tok.column);
+    return mk_node(n_map(sp, lj(entries)), "MapLiteral", sp);
+}
+
+fn p_name_or_call(p: PState, tok: Token) -> Node {
+    if (p_is_keyword_en(tok.value)) {
+        throw "Keyword '" + tok.value + "' tidak bisa digunakan dalam ekspresi";
+    }
+    if (p_match(p, chr(40))) {
+        let args: list[string] = [];
+        if (!p_check(p, ")")) {
+            while (true) {
+                push(args, p_expr(p, 1).json);
+                if (!p_match(p, ",")) { break; }
+                if (p_check(p, ")")) { break; }
+            }
+        }
+        p_expect(p, ")", "");
+        let call_name: string = tok.value;
+        if (p.lang == "su" && tok.value == "citak") { call_name = "print"; }
+        let sp: SP = p_span(p, tok.line, tok.column);
+        return mk_node(n_call(sp, call_name, lj(args)), "Call", sp);
+    }
+    if (p_match(p, "{")) {
+        let fields: list[string] = [];
+        if (!p_check(p, "}")) {
+            while (true) {
+                let fname: Token = p_identifier(p, "Diharapkan nama field");
+                p_expect(p, ":", "");
+                let fval: Node = p_expr(p, 1);
+                let fsp: SP = p_span(p, fname.line, fname.column);
+                push(fields, n_field_init(fsp, fname.value, fval.json));
+                if (!p_match(p, ",")) { break; }
+                if (p_check(p, "}")) { break; }
+            }
+        }
+        p_expect(p, "}", "");
+        let sp2: SP = p_span(p, tok.line, tok.column);
+        return mk_node(n_record_init(sp2, tok.value, lj(fields)), "RecordInit", sp2);
+    }
+    let sp3: SP = p_span(p, tok.line, tok.column);
+    let node: Node = mk_node(n_name(sp3, tok.value), "Name", sp3);
+    node.name = tok.value;
+    return node;
+}
+
+
+record StmtParts {
+    kind: string;
+    name: string;
+    field: string;
+    target: string;
+    index: string;
+    value_json: string;
+    line: int;
+    column: int;
+}
+
+fn p_let_parse(p: PState, is_const: bool) -> LetParts {
+    let name: string = p_identifier(p, "Diharapkan nama variabel").value;
+    let tjson: string = "null";
+    if (p_match(p, ":")) {
+        tjson = jstr(p_type_expr(p, 0));
+    }
+    p_expect(p, "=", "Deklarasi variabel harus memiliki nilai awal");
+    let value: Node = p_expr(p, 1);
+    return LetParts { name: name, type_json: tjson, value_json: value.json, is_const: is_const };
+}
+
+fn p_assign_or_expr(p: PState) -> StmtParts {
+    let target: Node = p_expr(p, 1);
+    if (p_match(p, "=")) {
+        let value: Node = p_expr(p, 1);
+        if (target.kind == "Name") {
+            return StmtParts { kind: "Assign", name: target.name, field: "", target: "", index: "", value_json: value.json, line: target.line, column: target.column };
+        }
+        if (target.kind == "FieldAccess") {
+            return StmtParts { kind: "FieldAssign", name: "", field: target.field, target: target.target, index: "", value_json: value.json, line: target.line, column: target.column };
+        }
+        if (target.kind == "IndexExpr") {
+            return StmtParts { kind: "IndexAssign", name: "", field: "", target: target.target, index: target.index, value_json: value.json, line: target.line, column: target.column };
+        }
+        throw "Target penugasan tidak valid";
+    }
+    return StmtParts { kind: "ExprStmt", name: "", field: "", target: "", index: "", value_json: target.json, line: target.line, column: target.column };
+}
+
+fn build_stmt(parts: StmtParts, sp: SP) -> string {
+    if (parts.kind == "Assign") { return n_assign(sp, parts.name, parts.value_json); }
+    if (parts.kind == "FieldAssign") { return n_field_assign(sp, parts.target, parts.field, parts.value_json); }
+    if (parts.kind == "IndexAssign") { return n_index_assign(sp, parts.target, parts.index, parts.value_json); }
+    return n_expr_stmt(sp, parts.value_json);
+}
+
+fn p_block(p: PState) -> string {
+    p_expect(p, "{", "");
+    let items: list[string] = [];
+    while (!p_check(p, "}")) {
+        if (p_cur(p).kind == "EOF") {
+            throw "Blok tidak ditutup dengan '}'";
+        }
+        push(items, p_statement(p));
+    }
+    p_expect(p, "}", "");
+    return lj(items);
+}
+
+fn p_statement(p: PState) -> string {
+    let tok: Token = p_cur(p);
+    if (p_match(p, "let")) {
+        let parts: LetParts = p_let_parse(p, false);
+        p_expect(p, ";", "");
+        let sp: SP = p_span(p, tok.line, tok.column);
+        return n_let(sp, parts.name, parts.type_json, parts.value_json, parts.is_const);
+    }
+    if (p_match(p, "const")) {
+        let parts2: LetParts = p_let_parse(p, true);
+        p_expect(p, ";", "");
+        let sp2: SP = p_span(p, tok.line, tok.column);
+        return n_let(sp2, parts2.name, parts2.type_json, parts2.value_json, parts2.is_const);
+    }
+    if (p_match(p, "return")) {
+        let vjson: string = "null";
+        if (!p_check(p, ";")) {
+            vjson = p_expr(p, 1).json;
+        }
+        p_expect(p, ";", "");
+        let sp3: SP = p_span(p, tok.line, tok.column);
+        return n_return(sp3, vjson);
+    }
+    if (p_match(p, "if")) {
+        p_expect(p, chr(40), "");
+        let cond: Node = p_expr(p, 1);
+        p_expect(p, ")", "");
+        let then_body: string = p_block(p);
+        let else_json: string = "null";
+        if (p_match(p, "else")) {
+            else_json = p_block(p);
+        }
+        let sp4: SP = p_span(p, tok.line, tok.column);
+        return n_if(sp4, cond.json, then_body, else_json);
+    }
+    if (p_match(p, "while")) {
+        p_expect(p, chr(40), "");
+        let cond2: Node = p_expr(p, 1);
+        p_expect(p, ")", "");
+        let body: string = p_block(p);
+        let sp5: SP = p_span(p, tok.line, tok.column);
+        return n_while(sp5, cond2.json, body);
+    }
+    if (p_match(p, "try")) {
+        let tbody: string = p_block(p);
+        p_expect(p, "catch", "Diharapkan 'catch' setelah blok 'try'");
+        p_expect(p, chr(40), "");
+        let err_tok: Token = p_identifier(p, "Diharapkan nama variabel error");
+        let err_type: string = "string";
+        if (p_match(p, ":")) {
+            err_type = p_type_expr(p, 0);
+        }
+        p_expect(p, ")", "");
+        let cbody: string = p_block(p);
+        let sp6: SP = p_span(p, tok.line, tok.column);
+        return n_try(sp6, tbody, err_tok.value, err_type, cbody);
+    }
+    if (p_match(p, "throw")) {
+        let val: Node = p_expr(p, 1);
+        p_expect(p, ";", "");
+        let sp7: SP = p_span(p, tok.line, tok.column);
+        return n_throw(sp7, val.json);
+    }
+    if (p_match(p, "break")) {
+        p_expect(p, ";", "");
+        let sp8: SP = p_span(p, tok.line, tok.column);
+        return n_break(sp8);
+    }
+    if (p_match(p, "continue")) {
+        p_expect(p, ";", "");
+        let sp9: SP = p_span(p, tok.line, tok.column);
+        return n_continue(sp9);
+    }
+    if (p_match(p, "for")) {
+        p_expect(p, chr(40), "");
+        let init_json: string = "null";
+        if (!p_match(p, ";")) {
+            let init_tok: Token = p_cur(p);
+            if (p_match(p, "let")) {
+                let iparts: LetParts = p_let_parse(p, false);
+                p_expect(p, ";", "");
+                let isp: SP = p_span(p, init_tok.line, init_tok.column);
+                init_json = n_let(isp, iparts.name, iparts.type_json, iparts.value_json, iparts.is_const);
+            } else {
+                if (p_match(p, "const")) {
+                    let iparts2: LetParts = p_let_parse(p, true);
+                    p_expect(p, ";", "");
+                    let isp2: SP = p_span(p, init_tok.line, init_tok.column);
+                    init_json = n_let(isp2, iparts2.name, iparts2.type_json, iparts2.value_json, iparts2.is_const);
+                } else {
+                    let iparts3: StmtParts = p_assign_or_expr(p);
+                    p_expect(p, ";", "");
+                    let isp3: SP = p_span(p, iparts3.line, iparts3.column);
+                    init_json = build_stmt(iparts3, isp3);
+                }
+            }
+        }
+        let cond_json: string = "null";
+        if (!p_match(p, ";")) {
+            let cond3: Node = p_expr(p, 1);
+            p_expect(p, ";", "");
+            cond_json = cond3.json;
+        }
+        let step_json: string = "null";
+        if (!p_check(p, ")")) {
+            let sparts: StmtParts = p_assign_or_expr(p);
+            let ssp: SP = sp_make(sparts.line, sparts.column, p_end_tok(p).end_line, p_end_tok(p).end_column);
+            step_json = build_stmt(sparts, ssp);
+        }
+        p_expect(p, ")", "");
+        let body2: string = p_block(p);
+        let sp10: SP = p_span(p, tok.line, tok.column);
+        return n_for(sp10, init_json, cond_json, step_json, body2);
+    }
+    let parts3: StmtParts = p_assign_or_expr(p);
+    p_expect(p, ";", "");
+    let sp11: SP = p_span(p, tok.line, tok.column);
+    return build_stmt(parts3, sp11);
+}
+
+fn p_function(p: PState) -> string {
+    let start: Token = p_expect(p, "fn", "Program tingkat atas hanya boleh berisi deklarasi fn");
+    let name: string = p_identifier(p, "Diharapkan nama fungsi").value;
+    p_expect(p, chr(40), "");
+    let params: list[string] = [];
+    if (!p_check(p, ")")) {
+        while (true) {
+            let ptok: Token = p_identifier(p, "Diharapkan nama parameter");
+            p_expect(p, ":", "");
+            let pt: string = p_type_expr(p, 0);
+            let psp: SP = p_span(p, ptok.line, ptok.column);
+            push(params, n_param(psp, ptok.value, pt));
+            if (!p_match(p, ",")) { break; }
+            if (p_check(p, ")")) { break; }
+        }
+    }
+    p_expect(p, ")", "");
+    p_expect(p, "->", "Diharapkan '->' sebelum tipe return");
+    let ret: string = p_type_expr(p, 0);
+    let body: string = p_block(p);
+    let sp: SP = p_span(p, start.line, start.column);
+    return n_function(sp, name, lj(params), ret, body);
+}
+
+fn p_record_decl(p: PState) -> string {
+    let start: Token = p_expect(p, "record", "");
+    let name: string = p_identifier(p, "Diharapkan nama record").value;
+    p_expect(p, "{", "");
+    let fields: list[string] = [];
+    while (!p_check(p, "}")) {
+        if (p_cur(p).kind == "EOF") {
+            throw "Blok record tidak ditutup dengan '}'";
+        }
+        let ftok: Token = p_identifier(p, "Diharapkan nama field record");
+        p_expect(p, ":", "");
+        let ft: string = p_type_expr(p, 0);
+        p_expect(p, ";", "");
+        let fsp: SP = p_span(p, ftok.line, ftok.column);
+        push(fields, n_field_decl(fsp, ftok.value, ft));
+    }
+    p_expect(p, "}", "");
+    let sp: SP = p_span(p, start.line, start.column);
+    return n_record_decl(sp, name, lj(fields));
+}
+
+fn p_import_decl(p: PState) -> string {
+    let tok: Token = p_cur(p);
+    p_advance(p);
+    let path_tok: Token = p_cur(p);
+    if (path_tok.kind != "STRING") {
+        throw "import membutuhkan path string literal";
+    }
+    p_advance(p);
+    p_expect(p, ";", "");
+    let sp: SP = p_span(p, tok.line, tok.column);
+    return n_import_decl(sp, path_tok.value);
+}
+
+fn p_parse(p: PState) -> string {
+    let module_name: string = "main";
+    if (p_match(p, "module")) {
+        module_name = p_identifier(p, "Diharapkan nama module").value;
+        p_expect(p, ";", "");
+    }
+    let funcs: list[string] = [];
+    let recs: list[string] = [];
+    let imps: list[string] = [];
+    while (p_cur(p).kind != "EOF") {
+        if (p_check(p, "record")) {
+            push(recs, p_record_decl(p));
+        } else {
+            if (p_check(p, "fn")) {
+                push(funcs, p_function(p));
+            } else {
+                if (p_check(p, "import")) {
+                    push(imps, p_import_decl(p));
+                } else {
+                    throw "Program tingkat atas hanya boleh berisi deklarasi record, fn, atau import";
+                }
+            }
+        }
+    }
+    if (len(funcs) == 0 && len(imps) == 0 && len(recs) == 0) {
+        throw "Program harus memiliki minimal satu deklarasi (fn, record, atau import)";
+    }
+    let first: Token = p.tokens[0];
+    let last: Token = p.tokens[len(p.tokens) - 1];
+    let psp: SP = sp_make(first.line, first.column, last.end_line, last.end_column);
+    return n_program(lj(funcs), lj(imps), module_name, lj(recs), psp);
+}
+
+fn ast_dump(source: string, lang: string) -> string {
+    let tokens: list[Token] = lex_tokenize(source, lang);
+    let p: PState = PState { tokens: tokens, i: 0, lang: lang };
+    return p_parse(p);
+}

@@ -1,0 +1,22 @@
+record Point {
+    x: int;
+    y: int;
+}
+
+record Shape {
+    points: list[Point];
+    labels: map[string, Point];
+}
+
+fn main() -> int {
+    let p: Point = Point { x: 1, y: 2 };
+    let ps: list[Point] = [p];
+    let labels: map[string, Point] = {"a": p};
+    let s: Shape = Shape { points: ps, labels: labels };
+    s.points[0] = p;
+    s.points[0].x = 9;
+    s.labels["a"] = p;
+    print(s.points[0].x);
+    print(s.labels["a"].y);
+    return 0;
+}

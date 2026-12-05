@@ -169,6 +169,10 @@ class Compiler:
             self._expr(expr.operand)
             self.emit("NOT" if expr.op == "!" else "NEG")
         elif isinstance(expr, Binary):
+            if expr.op == "in":
+                self._expr(expr.right); self._expr(expr.left)
+                self.emit("CALL", "map_has", 2)
+                return
             self._expr(expr.left); self._expr(expr.right)
             mapping = {
                 "+": "ADD", "-": "SUB", "*": "MUL", "/": "DIV", "%": "MOD",

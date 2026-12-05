@@ -1,0 +1,59 @@
+{
+  "format": "RANCAGE-IR",
+  "version": "0.2",
+  "functions": {
+    "main": {
+      "params": [],
+      "code": [
+        [
+          "SETUP_TRY",
+          7
+        ],
+        [
+          "PUSH",
+          "err"
+        ],
+        [
+          "THROW"
+        ],
+        [
+          "PUSH",
+          "uncaught"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "RETURN"
+        ],
+        [
+          "POP_TRY"
+        ],
+        [
+          "PUSH",
+          "caught"
+        ],
+        [
+          "CALL",
+          "print",
+          1
+        ],
+        [
+          "PUSH",
+          0
+        ],
+        [
+          "RETURN"
+        ]
+      ]
+    }
+  },
+  "entry": "main",
+  "records": {}
+}

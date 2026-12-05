@@ -121,7 +121,7 @@ applies the same bound at load time.
 
 ### 5.3 Strings
 - Unicode, indexed by code point
-- Max length 1,000,000
+- Max length 10_000_000
 
 ### 5.4 Collections
 - Lists: mutable arrays
@@ -161,7 +161,7 @@ applies the same bound at load time.
 | MAX_STEPS | 1,000,000 | RESOURCE_LIMIT |
 | MAX_DEPTH | 128 | RESOURCE_LIMIT |
 | MAX_COLLECTION_SIZE | 100,000 | RESOURCE_LIMIT |
-| MAX_STRING_LENGTH | 1,000,000 | RESOURCE_LIMIT |
+| MAX_STRING_LENGTH | 10,000,000 | RESOURCE_LIMIT |
 | MAX_FUNCTIONS | 10,000 | IR_FORMAT_ERROR |
 | MAX_INSTRUCTIONS_PER_FN | 1,000,000 | IR_FORMAT_ERROR |
 | MAX_ALLOCATED_UNITS | 2,000,000 | RESOURCE_LIMIT |

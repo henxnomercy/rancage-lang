@@ -1,0 +1,1 @@
+{"entry":"main","format":"RANCAGE-IR","functions":{"main":{"code":[["PUSH",0],["RETURN"],["PUSH",null],["RETURN"]],"param_types":[],"params":[],"return_type":"int"}},"module":"main","records":{},"version":"0.2"}

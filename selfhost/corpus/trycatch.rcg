@@ -1,0 +1,29 @@
+fn check(n: int) -> int {
+    if (n < 0) {
+        throw "negatif";
+    }
+    return n;
+}
+
+fn main() -> int {
+    let total: int = 0;
+    for (let i: int = 0; i < 4; i = i + 1) {
+        if (i == 1) {
+            continue;
+        }
+        if (i == 3) {
+            break;
+        }
+        try {
+            total = total + check(i);
+        } catch (e: string) {
+            print(e);
+        }
+    }
+    try {
+        total = total + check(-1);
+    } catch (err: string) {
+        print(err);
+    }
+    return total;
+}

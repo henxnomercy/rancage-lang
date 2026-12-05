@@ -57,7 +57,7 @@ The 58-case WASM corpus was evaluated by invoking `node tools/node-wasm/conforma
 - Records: `MAKE_RECORD`, `GET_FIELD`, `SET_FIELD`; record cycles handled.
 - Strings: `STRING_GET`, `ord`, `chr`, `slice`, Python-style Unicode code-point indexing.
 - Intrinsics: `print`, `len`, `push`, `pop`, `ord`, `chr`, `slice`, `map_has`, `map_remove`.
-- Limits: `MAX_STEPS=1_000_000`, `MAX_DEPTH=128`, `MAX_COLLECTION_SIZE=100_000`, `MAX_STRING_LENGTH=1_000_000`, `MAX_ALLOCATED_UNITS=2_000_000`, `MAX_FORMAT_DEPTH=32`.
+- Limits: `MAX_STEPS=1_000_000`, `MAX_DEPTH=128`, `MAX_COLLECTION_SIZE=100_000`, `MAX_STRING_LENGTH=10_000_000`, `MAX_ALLOCATED_UNITS=2_000_000`, `MAX_FORMAT_DEPTH=32`.
 - Error categories: `OK`, `IR_FORMAT_ERROR`, `RUNTIME_ERROR`, `RESOURCE_LIMIT`, `UNCAUGHT_THROW`.
 - Error phases: `load`, `validate`, `execute`.
 - Host trap classification: `RancageLimitError` -> `RESOURCE_LIMIT`, `RancageUserThrow` -> `UNCAUGHT_THROW`, `RancageExecutionError` -> its category, `WebAssembly.RuntimeError` memory/size -> `RESOURCE_LIMIT` else `RUNTIME_ERROR`.
