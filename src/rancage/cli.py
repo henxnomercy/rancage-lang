@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -42,6 +44,7 @@ from .vm import (
 from .wasm_backend import RancageWasmError, compile_ir_to_wasm
 
 WASM_RUNNER = Path(__file__).resolve().parents[2] / "tools" / "node-wasm" / "runner.mjs"
+GOVM = Path(__file__).resolve().parents[2] / "tools" / "go-vm" / "govm.exe"
 
 # The subcommands the CLI accepts. Used to tell "unknown command" apart from
 # "no command", so the usage block can be printed instead of an argparse error.
@@ -231,6 +234,61 @@ def _run_wasm(wasm_path: Path) -> int:
     return int(result.get("exitCode", 0))
 
 
+def _run_native(ir: dict[str, Any], limits: Limits) -> int:
+    """Run RANCAGE-IR via the bundled govm.exe native Go VM.
+
+    Writes the IR to a temp JSON file, invokes govm.exe with the given limits,
+    prints the program stdout, and returns the process exit code.
+    """
+    if not GOVM.is_file():
+        print(f"Error: native runtime tidak ditemukan: {GOVM}", file=sys.stderr)
+        return 1
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+    try:
+        json.dump(ir, tmp, ensure_ascii=True, separators=(",", ":"))
+        tmp.flush()
+        tmp_path = tmp.name
+    finally:
+        tmp.close()
+    try:
+        proc = subprocess.run(
+            [
+                str(GOVM), tmp_path,
+                "--max-steps", str(limits.max_steps),
+                "--max-depth", str(limits.max_depth),
+                "--max-allocated-units", str(limits.max_allocated_units),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"Error: tidak bisa menjalankan native runtime: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    try:
+        result = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"Error: output native runtime tidak valid JSON: {exc}", file=sys.stderr)
+        if proc.stderr:
+            print(proc.stderr, file=sys.stderr)
+        return 1
+
+    sys.stdout.write(result.get("stdout", ""))
+    if result.get("stdout", ""):
+        sys.stdout.write("\n")
+
+    if result.get("status") != "pass" or result.get("errorCategory") != "OK":
+        msg = result.get("errorMessage") or result.get("errorCategory") or "error"
+        print(f"Error: {msg}", file=sys.stderr)
+        return 1
+    return int(result.get("exitCode", 0))
+
+
 def usage_text() -> str:
     """Return the top-level usage block.
 
@@ -348,9 +406,15 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--target",
         dest="run_target",
-        choices=("vm", "wasm"),
+        choices=("vm", "wasm", "native"),
         default="vm",
         help="Target runtime (default: vm)",
+    )
+    run.add_argument(
+        "--version",
+        action="version",
+        version=f"RANCAGE {__version__}",
+        help="tampilkan versi",
     )
 
     pack = sub.add_parser("pack", help="Kemas project rancage.toml ke kapsul .cage (RCGCAGE2)")
@@ -562,6 +626,8 @@ def _handle_run(args) -> int:
         except (RancageSyntaxError, RancageTypeError, RancageImportError, OSError, ValueError) as exc:
             print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
+        if getattr(args, "run_target", "vm") == "native":
+            return _run_native(ir, limits)
         if getattr(args, "run_target", "vm") == "wasm":
             try:
                 wasm_bytes = compile_ir_to_wasm(ir)
@@ -575,10 +641,14 @@ def _handle_run(args) -> int:
         return vm.run()
     if suffix == ".rcb":
         try:
-            vm = VirtualMachine.from_file(program_path, **limits.as_kwargs())
-        except (OSError, ValueError, RancageRuntimeError) as exc:
+            vm = VirtualMachine.from_file(program_path)
+        except (OSError, ValueError, RancageRuntimeError, RCBError) as exc:
             print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
+        ir = vm.program
+        if getattr(args, "run_target", "vm") == "native":
+            return _run_native(ir, limits)
+        vm = VirtualMachine(ir, **limits.as_kwargs())
         return vm.run()
     print("Error: input harus berekstensi .cage, .rcg, .rcb, atau .cage kapsul", file=sys.stderr)
     return 2
