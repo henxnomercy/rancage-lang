@@ -1,6 +1,6 @@
 # Roadmap: Lepas dari Python
 
-**Status:** F1–F4 SELESAI (bukti di bawah). Sisa: F5 lepas dari Go, butuh keputusan owner.
+**Status:** F1, F2, F4 SELESAI (bukti di bawah). F3 sebagian (parity hijau, belum jadi default). Sisa: F3-default + F5 lepas dari Go, butuh keputusan owner.
 **Prinsip:** Correctness before replacement. Conformance before optimization. Evidence before claims.
 
 ## Kondisi sekarang (bukti)
@@ -33,6 +33,7 @@ Sumur A dulu. IR (RANCAGE-IR 0.2) adalah batas stabil; jangan diubah selama tran
 - **Terima:** 69/69 konformans + 85/85 S6 + 7/7 node test, `disagree=0`.
 - **Gate:** `py -3 tests/conformance/run_conformance.py`, `node tools/node-wasm/test_node_wasm.mjs`.
 - **Dep:** F0 (S6) selesai. Tidak ada perubahan IR.
+- **STATUS SELESAI,** lewat Go bukan JS: `tools/go-vm/` → `GO PARITY cases=85 pass=85 disagree=0 manifest_ok=85`, `go test ./...` ok. JS tetap jalur riset.
 
 ### F2 — Bootstrap compiler `.rcg` mandiri (Sumur B)
 - **Owner:** Builder.
@@ -40,13 +41,15 @@ Sumur A dulu. IR (RANCAGE-IR 0.2) adalah batas stabil; jangan diubah selama tran
 - **Terima:** `vm.rcg` meng-compile & menjalankan program contoh tanpa Python; `selfhost` bisa meng-compile dirinya (self-hosting penuh).
 - **Gate:** `py -3 selfhost/gate.py --stage S6` tetap hijau sebagai oracle selama transisi.
 - **Dep:** F1 (runtime non-Python stabil untuk menjalankan `.rcg`).
+- **STATUS SELESAI (bagian pertama).** Compiler self-host dibekukan jadi IR dan dijalankan runtime non-Python: `selfhost/compiler-ir.json` + `tools/go-vm/cage.exe`; `freeze_compiler.py --verify` dan `verify_standalone.py` (32/32) membuktikan hasil identik oracle. Yang belum: compiler beku itu **tidak** membangun dirinya sendiri (masih dibekukan oleh Python) → masuk F5.
 
 ### F3 — Runtime produksi non-Python (Sumur A lanjut)
 - **Owner:** Research (JS runtime) + QA.
-- **File:** `tools/node-wasm/**`.
+- **File:** `tools/node-wasm/**`, `src/rancage/cli.py`.
 - **Terima:** runtime JS/lain setara Python VM pada seluruh korpus + limits; jadi default `cage run --target <baru>`.
 - **Gate:** parity harness `agree=N`, node test hijau.
 - **Dep:** F2.
+- **STATUS SEBAGIAN.** Kesetaraan sudah tercapai lewat Go (`85/85 disagree=0`, plus 32/32 ujung-ke-ujung tanpa Python) dan `native` sudah terpasang sebagai `cage run --target native`. **Belum jadi default:** `cage run` masih memakai VM Python. Mengubah default adalah keputusan owner (impact: semua pengguna existing).
 
 ### F4 — Distribusi tanpa interpreter Python
 - **Owner:** Builder (build script) + QA (smoke test).
@@ -55,6 +58,9 @@ Sumur A dulu. IR (RANCAGE-IR 0.2) adalah batas stabil; jangan diubah selama tran
 - **Gate:** build script end-to-end hijau.
 - **Dep:** F3 (runtime produksi) + F2 (compiler mandiri).
 - **STATUS SELESAI.** `build-standalone.ps1` hijau: freeze → verify → go test → build → cek tanpa file Python → smoke (`--version`, `run`, `check`, `dump-ir`) → ZIP. Artefak `dist/cage-standalone-windows-x64/cage.exe` 4.831.232 byte, statis, tidak butuh Go maupun Python di mesin target.
+
+### Divergensi diketahui (bukan blocker, belum diperbaiki)
+Teks error lexer untuk karakter tak tercetak berbeda: oracle Python memakai `repr` (`Karakter tidak dikenal: '\ufeff'`), self-host `lexer.rcg:307` mencetak karakter mentah (`'﻿'`). Kategori error dan kode keluar **cocok** (sama-sama 1 / sintaks), jadi gate S3–S6 tidak menangkapnya. Sudah ada sejak `172dccd`, bukan akibat pembekuan F4. Diperbaiki kalau owner mau teks error jadi bagian kontrak paritas: butuh `repr` mini di `.rcg`, lalu freeze ulang + pin ulang korpus.
 
 ### F5 — Lepas dari bahasa implementasi asing (Sumur A + B sekaligus)
 Go sudah tidak lagi menjadi bagian dari distribusi (F4), tetapi Go masih menjadi **bahasa implementasi** VM dan satu-satunya compiler beku dibangun oleh Python. Untuk lepas sepenuhnya:
@@ -65,10 +71,12 @@ Go sudah tidak lagi menjadi bagian dari distribusi (F4), tetapi Go masih menjadi
 - **Dep:** F4 selesai.
 
 ## Keputusan owner yang dibutuhkan
-1. Bahasa runtime F1/F3: **native baru**, bahasa fleksibel (Go/Rust/C, tidak terkunci pada satu). Research mengevaluasi dan merekomendasikan satu.
-2. Jadwal tiap fase.
-3. Alokasi dual-VM maintenance selama transisi.
-4. Apakah typed IR jadi prasyarat (RPR-PROPOSAL §8.2).
+1. Bahasa runtime F1/F3: **TERJAWAB — Go** (`tools/go-vm/`, stdlib saja, statis, lolos parity).
+2. Jadikan `native` default untuk `cage run`? (F3 sisa; mengubah perilaku semua pengguna existing.)
+3. Jadwal tiap fase.
+4. Alokasi dual-VM maintenance selama transisi.
+5. Apakah typed IR jadi prasyarat (RPR-PROPOSAL §8.2).
+6. Arah F5: opsi A (self-compile), B (native-code backend), atau C (VM kecil dalam `.rcg`).
 
 ## Yang TIDAK boleh berubah
 - IR version / opcode / error category selama F1–F3.
