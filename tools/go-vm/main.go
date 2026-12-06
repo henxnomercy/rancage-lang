@@ -81,7 +81,43 @@ func orderFlagsFirst(argv []string) []string {
 	return append(flags, rest...)
 }
 
+// execIR runs one IR document on this VM and returns the printed lines, the
+// program exit code, and any error. The error carries its adapter category
+// (FILE_ERROR, IR_FORMAT_ERROR, RESOURCE_LIMIT, UNCAUGHT_THROW, RUNTIME_ERROR)
+// so callers decide their own reporting shape. Both the legacy runner and the
+// cage toolchain go through here, so there is one interpreter.
+func execIR(raw []byte, steps, depth, units int64) ([]string, *big.Int, error) {
+	doc, err := loadIR(raw)
+	if err != nil {
+		return nil, nil, &vmError{catFile, err.Error()}
+	}
+	entry, funcs, records, err := validateProgram(doc)
+	if err != nil {
+		return nil, nil, &vmError{catFormat, err.Error()}
+	}
+	vm := &VM{
+		entry:    entry,
+		funcs:    funcs,
+		records:  records,
+		maxSteps: steps,
+		maxDepth: depth,
+		maxUnits: units,
+	}
+	exit, err := vm.Run()
+	if err != nil {
+		return vm.lines, nil, err
+	}
+	return vm.lines, exit, nil
+}
+
 func main() {
+	// The toolchain interface (run / dump-ir / check / version) is a different
+	// contract from the IR runner, so it dispatches before flag parsing. A bare
+	// .json path keeps the legacy govm behaviour the parity harness expects.
+	if isCageCall(os.Args[1:]) {
+		os.Exit(cageMain(os.Args[1:]))
+	}
+
 	maxSteps := flag.Int64("max-steps", maxStepsDefault, "step budget")
 	maxDepth := flag.Int64("max-depth", maxDepthDefault, "call depth budget")
 	maxUnits := flag.Int64("max-allocated-units", int64(maxAllocatedUnits), "allocation budget")
@@ -98,28 +134,13 @@ func main() {
 		emit("error", "", nil, catFile, err.Error())
 		os.Exit(2)
 	}
-	doc, err := loadIR(raw)
+	lines, exit, err := execIR(raw, *maxSteps, *maxDepth, *maxUnits)
 	if err != nil {
-		emit("error", "", nil, catFile, err.Error())
-		os.Exit(2)
-	}
-	entry, funcs, records, err := validateProgram(doc)
-	if err != nil {
-		emit("error", "", nil, catFormat, err.Error())
-		os.Exit(2)
-	}
-	vm := &VM{
-		entry:    entry,
-		funcs:    funcs,
-		records:  records,
-		maxSteps: *maxSteps,
-		maxDepth: *maxDepth,
-		maxUnits: *maxUnits,
-	}
-	exit, err := vm.Run()
-	if err != nil {
-		emit("error", joinStdout(vm.lines), nil, categoryOfErr(err), err.Error())
+		emit("error", joinStdout(lines), nil, categoryOfErr(err), err.Error())
+		if cat := categoryOfErr(err); cat == catFile || cat == catFormat {
+			os.Exit(2)
+		}
 		os.Exit(0)
 	}
-	emit("pass", joinStdout(vm.lines), exit, "OK", "")
+	emit("pass", joinStdout(lines), exit, "OK", "")
 }
