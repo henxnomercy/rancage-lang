@@ -2003,7 +2003,7 @@ class Stage1ModuleImportTests(unittest.TestCase):
 
     def test_import_basic_functions_su(self):
         lib = "pungsi lipat(n: int) -> int { balik n * 2; }"
-        main = 'mawa "lib.cage"; pungsi main() -> int { citak(lipat(21)); balik 0; }'
+        main = 'impor "lib.cage"; pungsi main() -> int { citak(lipat(21)); balik 0; }'
         code, out = self._run_source_with_files(main, {"lib.cage": lib}, lang="su")
         self.assertEqual(code, 0)
         self.assertEqual(out, ["42"])
@@ -2088,10 +2088,10 @@ class Stage1ModuleImportTests(unittest.TestCase):
             with self.assertRaises(RancageImportError):
                 resolve_imports(prog, main_path)
 
-    def test_lexer_mawa_token_su(self):
-        tokens = Lexer("mawa", lang="su").tokenize()
+    def test_lexer_impor_token_su(self):
+        tokens = Lexer("impor", lang="su").tokenize()
         self.assertEqual(tokens[0].kind, "IMPORT")
-        self.assertEqual(tokens[0].value, "mawa")
+        self.assertEqual(tokens[0].value, "impor")
 
     def test_lexer_import_is_ident_in_en(self):
         tokens = Lexer("import", lang="en").tokenize()
@@ -2253,7 +2253,7 @@ pungsi main() -> int {
 
 
 class Stage1ErrorHandlingTests(unittest.TestCase):
-    """Tests for Stage 1 Error Handling (try / catch / throw & coba / tewak / balang)."""
+    """Tests for Stage 1 Error Handling (try / catch / throw & coba / tewak / alung)."""
 
     def test_try_catch_basic_en(self):
         src = """
@@ -2284,7 +2284,7 @@ fn main() -> int {
         src = """
 pungsi pariksa_genap(n: int) -> int {
     lamun (n % 2 != 0) {
-        balang "kudu genap";
+        alung "kudu genap";
     }
     balik n;
 }
@@ -2616,7 +2616,7 @@ pungsi main() -> int {
     }
     citak(x);
     coba {
-        balang "sesudah";
+        alung "sesudah";
     } tewak (e: string) {
         citak(e);
     }
@@ -2647,7 +2647,7 @@ pungsi main() -> int {
     }
     citak(jumlah);
     coba {
-        balang "sesudah";
+        alung "sesudah";
     } tewak (e: string) {
         citak(e);
     }
@@ -2714,7 +2714,7 @@ class Stage2WasmRejectionDeterministicTests(unittest.TestCase):
 
     def test_wasm_rejects_try_catch_su(self):
         self._assert_cli_rejects(
-            'pungsi main() -> int { coba { balang "x"; } tewak (e: string) { } balik 0; }',
+            'pungsi main() -> int { coba { alung "x"; } tewak (e: string) { } balik 0; }',
             "su", "SETUP_TRY"
         )
 
@@ -2750,7 +2750,7 @@ class Stage2WasmRejectionDeterministicTests(unittest.TestCase):
 
     def test_wasm_rejects_throw_su(self):
         self._assert_cli_rejects(
-            "pungsi main() -> int { balang 42; balik 0; }",
+            "pungsi main() -> int { alung 42; balik 0; }",
             "su", "THROW"
         )
 

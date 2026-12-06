@@ -42,16 +42,6 @@ Thumbs.db
 # Local Windows standalone artifact
 /cage-windows-x64.exe
 
-# Local AI agent working context (not distributed)
-/.kilo/
-/.roo/
-/.roomodes
-/AGENTS.md
-/AI-HANDOFF.md
-/_orig/
-/plans/
-/experiments/
-
 # Agent scratch: probes, dumps, one-off fix scripts, raw logs
 /_out.txt
 /_examples_list.txt

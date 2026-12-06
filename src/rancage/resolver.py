@@ -1,7 +1,7 @@
 """Module resolver for RANCAGE: resolves import chains into a single merged Program.
 
 Design:
-- import "path.cage";   (EN)  |  mawa "path.cage";   (SU)
+- import "path.cage";   (EN)  |  impor "path.cage";   (SU)
 - Paths are relative to the importing file's directory.
 - All fn and record declarations from imported files are merged into the caller's
   Program before type-checking and compilation.  main() in imported files is

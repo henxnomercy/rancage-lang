@@ -90,7 +90,7 @@ fn lx_keyword_kind(word: string, lang: string) -> string {
         return "IDENT";
     }
     if (word == "modul") { return "MODULE"; }
-    if (word == "mawa") { return "IMPORT"; }
+    if (word == "impor") { return "IMPORT"; }
     if (word == "pungsi") { return "FN"; }
     if (word == "pasang") { return "LET"; }
     if (word == "tetep") { return "CONST"; }
@@ -102,7 +102,7 @@ fn lx_keyword_kind(word: string, lang: string) -> string {
     if (word == "wangun") { return "RECORD"; }
     if (word == "coba") { return "TRY"; }
     if (word == "tewak") { return "CATCH"; }
-    if (word == "balang") { return "THROW"; }
+    if (word == "alung") { return "THROW"; }
     if (word == "eureun") { return "BREAK"; }
     if (word == "tuluy") { return "CONTINUE"; }
     if (word == "dina") { return "IN"; }

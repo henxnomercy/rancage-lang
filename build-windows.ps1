@@ -225,6 +225,21 @@ $HashLines = @(
 $HashPath = Join-Path $DistRoot 'SHA256SUMS.txt'
 $HashLines | Set-Content -LiteralPath $HashPath -Encoding ascii
 
+# WP-02: Generate build identity and provenance metadata.
+$MetadataScript = Join-Path $PSScriptRoot 'tools/build_metadata.py'
+if (Test-Path -LiteralPath $MetadataScript) {
+    Write-Host ''
+    Write-Host 'Generating build identity and provenance metadata...' -ForegroundColor Cyan
+    & py -3 $MetadataScript $PSScriptRoot
+    if ($LASTEXITCODE -ne 0) {
+        throw "Build metadata generation failed with exit code $LASTEXITCODE"
+    }
+    Write-Host 'Build metadata generated successfully.' -ForegroundColor Green
+} else {
+    Write-Host ''
+    Write-Host 'WARNING: tools/build_metadata.py not found. Skipping metadata generation.' -ForegroundColor Yellow
+}
+
 Write-Host ''
 Write-Host 'RANCAGE standalone build and smoke tests completed successfully:' -ForegroundColor Green
 Write-Host "  $StandaloneExe"

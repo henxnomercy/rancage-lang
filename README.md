@@ -101,7 +101,7 @@ The spirit of the name — *cakap* (eloquence), *cekatan* (agility), *kreatif*, 
 
 ### Sundanese preset
 
-RANCAGE includes an ASCII Sundanese keyword preset (`su`): `coba`/`tewak`/`balang` for error handling, `eureun`/`tuluy` for loop control, and `mawa` for import. Canonical tokens are verified by the lexer tests.
+RANCAGE includes an ASCII Sundanese keyword preset (`su`): `coba`/`tewak`/`balang` for error handling, `eureun`/`tuluy` for loop control, and `impor` for import. Canonical tokens are verified by the lexer tests.
 
 ## V1 Artifacts
 

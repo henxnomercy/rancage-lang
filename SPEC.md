@@ -141,7 +141,7 @@ Equality is by value, so a record compares equal to a separate but identical rec
 
 ### 3.6 Keyword presets
 
-The canonical keyword set is English. An ASCII Sundanese preset (`--lang su`) maps `modul`, `mawa`, `pungsi`, `pasang`, `tetep`, `balik`, `lamun`, `lain`, `salila`, `pikeun`, `wangun`, `coba`, `tewak`, `balang`, `eureun`, `tuluy`, plus `bener`, `salah`, `kosong`, and `citak` (print) onto canonical tokens. Both presets compile to the same IR.
+The canonical keyword set is English. An ASCII Sundanese preset (`--lang su`) maps `modul`, `impor`, `pungsi`, `pasang`, `tetep`, `balik`, `lamun`, `lain`, `salila`, `pikeun`, `wangun`, `coba`, `tewak`, `balang`, `eureun`, `tuluy`, plus `bener`, `salah`, `kosong`, and `citak` (print) onto canonical tokens. Both presets compile to the same IR.
 
 ## 4. Compiler architecture
 
