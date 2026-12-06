@@ -927,8 +927,8 @@ fn vm_parse_float(text: string) -> float {
 }
 
 fn vm_float_is_int64(v: float) -> bool {
-    if (v < -9223372036854775808.0 || v > 9223372036854775807.0) { return false; }
-    return v == int(v) * 1.0;
+    let n: int = int(v);
+    return n >= -9223372036854775807 - 1 && n <= 9223372036854775807 && v == n * 1.0;
 }
 
 // Main VM execute function - using ONLY flat if/else, NO else if
