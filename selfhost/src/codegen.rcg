@@ -1,0 +1,381 @@
+// F5 M2 spike: RANCAGE-IR -> Windows x64 PE32+ image, printed as lowercase hex.
+//
+// Scope: PUSH (string/int), STORE, LOAD, POP, CALL print 1, RETURN, for the
+// entry function. Every printed string is written with WriteFile from
+// kernel32; the process exits 0. No libc, no CRT, no Go.
+//
+// Reuses the JSON parser in vm.rcg (vm_VMJParse, vm_js_value, vm_js_get,
+// vm_js_text), so this file is compiled together with the other selfhost
+// sources, exactly like the gate does.
+//
+// Limitation: ASCII literals only (UTF-8 encoding waits for M3).
+
+fn cg_hexd(n: int) -> string {
+    if (n < 10) { return chr(48 + n); }
+    return chr(87 + n);
+}
+
+fn cg_hexb(n: int) -> string {
+    return cg_hexd(int(n / 16)) + cg_hexd(n % 16);
+}
+
+fn cg_hex(bytes: list[int]) -> string {
+    let out: string = "";
+    let i: int = 0;
+    while (i < len(bytes)) {
+        out = out + cg_hexb(bytes[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn cg_u16(out: list[int], n: int) -> void {
+    push(out, n % 256);
+    push(out, int(n / 256) % 256);
+}
+
+fn cg_u32(out: list[int], n: int) -> void {
+    let v: int = n;
+    if (v < 0) { v = v + 4294967296; }
+    push(out, v % 256);
+    push(out, int(v / 256) % 256);
+    push(out, int(v / 65536) % 256);
+    push(out, int(v / 16777216) % 256);
+}
+
+fn cg_u64(out: list[int], n: int) -> void {
+    cg_u32(out, n % 4294967296);
+    cg_u32(out, int(n / 4294967296));
+}
+
+fn cg_put16(out: list[int], off: int, n: int) -> void {
+    out[off] = n % 256;
+    out[off + 1] = int(n / 256) % 256;
+}
+
+fn cg_put32(out: list[int], off: int, n: int) -> void {
+    let v: int = n;
+    if (v < 0) { v = v + 4294967296; }
+    out[off] = v % 256;
+    out[off + 1] = int(v / 256) % 256;
+    out[off + 2] = int(v / 65536) % 256;
+    out[off + 3] = int(v / 16777216) % 256;
+}
+
+fn cg_put64(out: list[int], off: int, n: int) -> void {
+    cg_put32(out, off, n % 4294967296);
+    cg_put32(out, off + 4, int(n / 4294967296));
+}
+
+fn cg_ascii(out: list[int], s: string) -> void {
+    let i: int = 0;
+    while (i < len(s)) {
+        let c: int = ord(s[i]);
+        if (c < 0 || c > 127) {
+            throw "codegen M2: literal non-ASCII belum didukung";
+        }
+        push(out, c);
+        i = i + 1;
+    }
+}
+
+fn cg_pad(out: list[int], unit: int) -> void {
+    while (len(out) % unit != 0) {
+        push(out, 0);
+    }
+}
+
+fn cg_fill(out: list[int], n: int) -> void {
+    let i: int = 0;
+    while (i < n) {
+        push(out, 0);
+        i = i + 1;
+    }
+}
+
+fn cg_call_iat(text: list[int], slot: int) -> void {
+    push(text, 255);
+    push(text, 21);
+    let at: int = len(text);
+    let target: int = 12320 + slot * 8;
+    cg_u32(text, target - (4096 + at + 4));
+}
+
+fn cg_lea_msg(text: list[int], rva: int) -> void {
+    push(text, 72);
+    push(text, 141);
+    push(text, 21);
+    let at: int = len(text);
+    cg_u32(text, rva - (4096 + at + 4));
+}
+
+fn cg_data_idata() -> list[int] {
+    let d: list[int] = [];
+    cg_u64(d, 12352);
+    cg_u64(d, 12368);
+    cg_u64(d, 12380);
+    cg_u64(d, 0);
+    cg_u64(d, 12352);
+    cg_u64(d, 12368);
+    cg_u64(d, 12380);
+    cg_u64(d, 0);
+    cg_u16(d, 0);
+    cg_ascii(d, "GetStdHandle");
+    push(d, 0);
+    if (len(d) % 2 == 1) {
+        push(d, 0);
+    }
+    cg_u16(d, 0);
+    cg_ascii(d, "WriteFile");
+    push(d, 0);
+    if (len(d) % 2 == 1) {
+        push(d, 0);
+    }
+    cg_u16(d, 0);
+    cg_ascii(d, "ExitProcess");
+    push(d, 0);
+    cg_ascii(d, "kernel32.dll");
+    push(d, 0);
+    // descriptor at 0x78: the ILT/IAT/hint blob above ends at 0x74 in the
+    // reference layout (even-padded hint entries), so pad to 0x78 first.
+    cg_pad(d, 4);
+    if (len(d) < 120) {
+        cg_fill(d, 120 - len(d));
+    }
+    cg_u32(d, 12288);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 12394);
+    cg_u32(d, 12320);
+    cg_fill(d, 20);
+    return d;
+}
+
+fn cg_text_and_data(code: list[vm_VMJNode]) -> list[int] {
+    let text: list[int] = [];
+    let rdata: list[int] = [];
+    let locs: map[string, string] = {};
+    let ltags: map[string, string] = {};
+    let vals: list[string] = [];
+    let tags: list[string] = [];
+
+    push(text, 72);
+    push(text, 131);
+    push(text, 236);
+    push(text, 40);
+
+    let i: int = 0;
+    let done: bool = false;
+    while (i < len(code)) {
+        let ins: vm_VMJNode = code[i];
+        if (done) {
+            i = len(code);
+            break;
+        }
+        if (len(ins.items) > 0) {
+            let op: string = vm_js_text(ins.items[0]);
+            if (op == "PUSH") {
+                if (len(ins.items) >= 2) {
+                    let lit: vm_VMJNode = ins.items[1];
+                    if (lit.tag == "str") {
+                        push(vals, vm_js_text(lit));
+                        push(tags, "str");
+                    } else {
+                        push(vals, "");
+                        push(tags, "other");
+                    }
+                }
+            } else {
+                if (op == "STORE") {
+                    let name: string = vm_js_text(ins.items[1]);
+                    if (len(vals) > 0) {
+                        locs[name] = vals[len(vals) - 1];
+                        ltags[name] = tags[len(tags) - 1];
+                        pop(vals);
+                        pop(tags);
+                    }
+                } else {
+                    if (op == "LOAD") {
+                        let name2: string = vm_js_text(ins.items[1]);
+                        if (ltags[name2] == "str") {
+                            push(vals, locs[name2]);
+                            push(tags, "str");
+                        } else {
+                            push(vals, "");
+                            push(tags, "other");
+                        }
+                    } else {
+                        if (op == "POP") {
+                            if (len(vals) > 0) {
+                                pop(vals);
+                                pop(tags);
+                            }
+                        } else {
+                            if (op == "CALL") {
+                                let callee: string = vm_js_text(ins.items[1]);
+                                if (callee != "print") {
+                                    throw "codegen M2: call belum didukung: " + callee;
+                                }
+                                if (len(tags) == 0 || tags[len(tags) - 1] != "str") {
+                                    throw "codegen M2: print hanya untuk string";
+                                }
+                                let msg: string = vals[len(vals) - 1] + chr(10);
+                                pop(vals);
+                                pop(tags);
+                                let off: int = len(rdata);
+                                cg_ascii(rdata, msg);
+                                // GetStdHandle(-11) -> rcx
+                                push(text, 72);
+                                push(text, 199);
+                                push(text, 193);
+                                push(text, 245);
+                                push(text, 255);
+                                push(text, 255);
+                                push(text, 255);
+                                cg_call_iat(text, 0);
+                                push(text, 72);
+                                push(text, 137);
+                                push(text, 193);
+                                cg_lea_msg(text, 8192 + off);
+                                push(text, 65);
+                                push(text, 184);
+                                cg_u32(text, len(msg));
+                                push(text, 69);
+                                push(text, 49);
+                                push(text, 201);
+                                push(text, 72);
+                                push(text, 199);
+                                push(text, 68);
+                                push(text, 36);
+                                push(text, 32);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                cg_call_iat(text, 1);
+                            } else {
+                                if (op == "RETURN") {
+                                    done = true;
+                                } else {
+                                    throw "codegen M2: opcode belum didukung: " + op;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        i = i + 1;
+    }
+
+    push(text, 49);
+    push(text, 201);
+    cg_call_iat(text, 2);
+
+    let image: list[int] = [];
+    cg_fill(image, 512);
+
+    // DOS header
+    image[0] = 77;
+    image[1] = 90;
+    cg_put32(image, 60, 128);
+    // PE signature
+    image[128] = 80;
+    image[129] = 69;
+    image[130] = 0;
+    image[131] = 0;
+    // COFF header at 0x84
+    cg_put16(image, 132, 34404);
+    cg_put16(image, 134, 3);
+    cg_put16(image, 148, 240);
+    cg_put16(image, 150, 34);
+    // Optional header at 0x98
+    cg_put16(image, 152, 523);
+    cg_put32(image, 168, 4096);
+    cg_put32(image, 172, 4096);
+    cg_put64(image, 176, 5368709120);
+    cg_put32(image, 184, 4096);
+    cg_put32(image, 188, 512);
+    cg_put16(image, 192, 6);
+    cg_put16(image, 200, 6);
+    cg_put32(image, 208, 16384);
+    cg_put32(image, 212, 512);
+    cg_put16(image, 220, 3);
+    cg_put16(image, 222, 33120);
+    cg_put64(image, 224, 1048576);
+    cg_put64(image, 232, 4096);
+    cg_put64(image, 240, 1048576);
+    cg_put64(image, 248, 4096);
+    cg_put32(image, 260, 16);
+    cg_put32(image, 272, 12408);
+    cg_put32(image, 276, 40);
+
+    // Section headers at 0x188
+    let sh: int = 392;
+    image[sh] = 46;
+    image[sh + 1] = 116;
+    image[sh + 2] = 101;
+    image[sh + 3] = 120;
+    image[sh + 4] = 116;
+    cg_put32(image, sh + 8, len(text));
+    cg_put32(image, sh + 12, 4096);
+    cg_put32(image, sh + 16, 512);
+    cg_put32(image, sh + 20, 512);
+    cg_put32(image, sh + 36, 1610612768);
+
+    let sh2: int = 432;
+    image[sh2] = 46;
+    image[sh2 + 1] = 114;
+    image[sh2 + 2] = 100;
+    image[sh2 + 3] = 97;
+    image[sh2 + 4] = 116;
+    image[sh2 + 5] = 97;
+    cg_put32(image, sh2 + 8, len(rdata));
+    cg_put32(image, sh2 + 12, 8192);
+    cg_put32(image, sh2 + 16, 512);
+    cg_put32(image, sh2 + 20, 1024);
+    cg_put32(image, sh2 + 36, 1073741888);
+
+    let sh3: int = 472;
+    image[sh3] = 46;
+    image[sh3 + 1] = 105;
+    image[sh3 + 2] = 100;
+    image[sh3 + 3] = 97;
+    image[sh3 + 4] = 116;
+    image[sh3 + 5] = 97;
+    cg_put32(image, sh3 + 8, 160);
+    cg_put32(image, sh3 + 12, 12288);
+    cg_put32(image, sh3 + 16, 512);
+    cg_put32(image, sh3 + 20, 1536);
+    cg_put32(image, sh3 + 36, 3221225536);
+
+    let k: int = 0;
+    while (k < len(text)) {
+        push(image, text[k]);
+        k = k + 1;
+    }
+    cg_pad(image, 512);
+    k = 0;
+    while (k < len(rdata)) {
+        push(image, rdata[k]);
+        k = k + 1;
+    }
+    cg_pad(image, 512);
+    let idata: list[int] = cg_data_idata();
+    k = 0;
+    while (k < len(idata)) {
+        push(image, idata[k]);
+        k = k + 1;
+    }
+    cg_pad(image, 512);
+    return image;
+}
+
+fn codegen(ir_json: string) -> list[int] {
+    let ast: vm_VMJNode = vm_js_value(vm_VMJParse { text: ir_json, i: 0 });
+    let entry: string = vm_js_text(vm_js_get(ast, "entry"));
+    let funcs: vm_VMJNode = vm_js_get(ast, "functions");
+    let meta: vm_VMJNode = vm_js_get(funcs, entry);
+    let code: list[vm_VMJNode] = vm_js_get(meta, "code").items;
+    return cg_text_and_data(code);
+}
