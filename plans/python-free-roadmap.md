@@ -74,7 +74,9 @@ Opsi A (self-compile) dan B (native-code backend) bermuara pada hal yang sama: g
 Target: **Windows x64, PE statis, tanpa libc**, karena itu satu-satunya host yang saat ini teruji. Daftar milestone, tiap satu punya gate:
 
 - **M1 — Batas opcode.** Tetapkan subhimpunan opcode yang wajib didukung backend pertama (`PUSH/LOAD/STORE/ADD/.../CALL/RETURN/JUMP_IF_FALSE/MAKE_LIST/GET_INDEX/PRINT` + try/catch), dan apa yang ditolak dengan pesan jelas. Gate: dokumen + tes yang mengunci daftar.
+  - **STATUS SELESAI.** `docs/project/F5-M1-OPCODE-SUBSET.md` (38 opcode, 12 intrinsic, batas, kontrak PE) + `tests/test_f5_opcode_subset.py` (3 tes). Commit `3081049`.
 - **M2 — Codegen di `.rcg`.** `selfhost/src/codegen.rcg` menurunkan IR ke byte mesin untuk subhimpunan M1, dijalankan oleh compiler beku yang ada (bootstrap sekali jalan). Gate: `hello.rcg` → `.exe` yang jalan dan outputnya sama dengan VM.
+  - **STATUS BERJALAN.** Referensi byte-level sudah terbukti: `tools/pe_hello.py` menghasilkan PE32+ 2048 byte yang mencetak teks lewat `kernel32` tanpa libc/Go/Python, dikunci `tests/test_pe_hello.py`. Sisa: port ke `.rcg`.
 - **M3 — Korpus penuh.** M2 diperluas sampai 85 kasus paritas lolos sebagai biner native. Gate: parity harness baru `native_parity.py`, `agree=85`.
 - **M4 — Bootstrap mandiri.** Biner native mengompilasi `codegen.rcg` + compiler sendiri, lalu membangun ulang dirinya; hasil build kedua identik dengan yang pertama. Gate: bit-for-bit reproducible, dan `go` tidak dibutuhkan lagi.
 
