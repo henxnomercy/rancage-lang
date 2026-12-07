@@ -354,20 +354,23 @@ fn cg_text_and_data(code: list[vm_VMJNode]) -> list[int] {
         push(image, text[k]);
         k = k + 1;
     }
-    cg_pad(image, 512);
+    // Each section occupies exactly one 512-byte file slot, even when its
+    // content is empty; cg_pad alone would merge an empty .rdata into the
+    // previous slot and shift every later section.
+    cg_fill(image, 512 - (len(image) - 512) % 512);
     k = 0;
     while (k < len(rdata)) {
         push(image, rdata[k]);
         k = k + 1;
     }
-    cg_pad(image, 512);
+    cg_fill(image, 512 - (len(image) - 512) % 512);
     let idata: list[int] = cg_data_idata();
     k = 0;
     while (k < len(idata)) {
         push(image, idata[k]);
         k = k + 1;
     }
-    cg_pad(image, 512);
+    cg_fill(image, 512 - (len(image) - 512) % 512);
     return image;
 }
 
