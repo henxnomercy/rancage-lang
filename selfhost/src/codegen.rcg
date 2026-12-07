@@ -1,14 +1,18 @@
-// F5 M2 spike: RANCAGE-IR -> Windows x64 PE32+ image, printed as lowercase hex.
+// F5 M3: RANCAGE-IR -> Windows x64 PE32+ image, printed as lowercase hex.
 //
-// Scope: PUSH (string/int), STORE, LOAD, POP, CALL print 1, RETURN, for the
-// entry function. Every printed string is written with WriteFile from
-// kernel32; the process exits 0. No libc, no CRT, no Go.
+// Real stack machine, not a const-folder. Values on the x64 stack are 64-bit
+// tagged: bit0 = 1 -> string (bits 1..63 = RVA into .rdata), bit0 = 0 -> 63-bit
+// signed int shifted left 1 (bit1 = sign). Bools are ints 0/1; null is int 0
+// with tag "null" tracked at compile time where needed.
 //
-// Reuses the JSON parser in vm.rcg (vm_VMJParse, vm_js_value, vm_js_get,
-// vm_js_text), so this file is compiled together with the other selfhost
-// sources, exactly like the gate does.
+// Supported subset (throws a clean build error otherwise):
+//   PUSH str/int/null, STORE, LOAD, POP, ADD SUB MUL, EQ NE LT LE GT GE,
+//   AND OR NOT NEG (ints/bools), JUMP, JUMP_IF_FALSE, CALL print/len on str,
+//   CALL to user functions with 63-bit int or string args and int return,
+//   RETURN. Exit code = the entry RETURN int (0 when null).
 //
-// Limitation: ASCII literals only (UTF-8 encoding waits for M3).
+// Reuses the JSON parser in vm.rcg; compiled together with the selfhost
+// sources, driver-last, exactly like the gate does. ASCII literals only.
 
 fn cg_hexd(n: int) -> string {
     if (n < 10) { return chr(48 + n); }
@@ -43,11 +47,6 @@ fn cg_u32(out: list[int], n: int) -> void {
     push(out, int(v / 16777216) % 256);
 }
 
-fn cg_u64(out: list[int], n: int) -> void {
-    cg_u32(out, n % 4294967296);
-    cg_u32(out, int(n / 4294967296));
-}
-
 fn cg_put16(out: list[int], off: int, n: int) -> void {
     out[off] = n % 256;
     out[off + 1] = int(n / 256) % 256;
@@ -72,16 +71,10 @@ fn cg_ascii(out: list[int], s: string) -> void {
     while (i < len(s)) {
         let c: int = ord(s[i]);
         if (c < 0 || c > 127) {
-            throw "codegen M2: literal non-ASCII belum didukung";
+            throw "codegen M3: literal non-ASCII belum didukung";
         }
         push(out, c);
         i = i + 1;
-    }
-}
-
-fn cg_pad(out: list[int], unit: int) -> void {
-    while (len(out) % unit != 0) {
-        push(out, 0);
     }
 }
 
@@ -101,7 +94,7 @@ fn cg_call_iat(text: list[int], slot: int) -> void {
     cg_u32(text, target - (4096 + at + 4));
 }
 
-fn cg_lea_msg(text: list[int], rva: int) -> void {
+fn cg_lea_rdx(text: list[int], rva: int) -> void {
     push(text, 72);
     push(text, 141);
     push(text, 21);
@@ -109,16 +102,28 @@ fn cg_lea_msg(text: list[int], rva: int) -> void {
     cg_u32(text, rva - (4096 + at + 4));
 }
 
+fn cg_lea_msg(text: list[int], rva: int) -> void {
+    cg_lea_rdx(text, rva);
+}
+
 fn cg_data_idata() -> list[int] {
     let d: list[int] = [];
-    cg_u64(d, 12352);
-    cg_u64(d, 12368);
-    cg_u64(d, 12380);
-    cg_u64(d, 0);
-    cg_u64(d, 12352);
-    cg_u64(d, 12368);
-    cg_u64(d, 12380);
-    cg_u64(d, 0);
+    cg_u32(d, 12352);
+    cg_u32(d, 0);
+    cg_u32(d, 12368);
+    cg_u32(d, 0);
+    cg_u32(d, 12380);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 12352);
+    cg_u32(d, 0);
+    cg_u32(d, 12368);
+    cg_u32(d, 0);
+    cg_u32(d, 12380);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
     cg_u16(d, 0);
     cg_ascii(d, "GetStdHandle");
     push(d, 0);
@@ -136,9 +141,7 @@ fn cg_data_idata() -> list[int] {
     push(d, 0);
     cg_ascii(d, "kernel32.dll");
     push(d, 0);
-    // descriptor at 0x78: the ILT/IAT/hint blob above ends at 0x74 in the
-    // reference layout (even-padded hint entries), so pad to 0x78 first.
-    cg_pad(d, 4);
+    cg_pad4(d);
     if (len(d) < 120) {
         cg_fill(d, 120 - len(d));
     }
@@ -149,6 +152,12 @@ fn cg_data_idata() -> list[int] {
     cg_u32(d, 12320);
     cg_fill(d, 20);
     return d;
+}
+
+fn cg_pad4(out: list[int]) -> void {
+    while (len(out) % 4 != 0) {
+        push(out, 0);
+    }
 }
 
 fn cg_text_and_data(code: list[vm_VMJNode]) -> list[int] {
