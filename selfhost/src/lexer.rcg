@@ -161,6 +161,39 @@ fn lx_unicode_escape(ch: string) -> string {
     return "\\" + ch;
 }
 
+fn lx_hex2(n: int) -> string {
+    return j_hex_digit(int(n / 16)) + j_hex_digit(n % 16);
+}
+
+// Python repr() for one character, including the quotes, so a lexer error reads
+// exactly like the oracle (src/rancage/lexer.py interpolates {ch!r}).
+// isprintable() needs Unicode tables this compiler does not have, so non-ASCII
+// is escaped only for the invisible code points that appear in real source
+// files: C1 controls, no-break space, soft hyphen, zero-width and bidi marks,
+// line/paragraph separators, BOM and the interlinear annotation marks.
+// Printable non-ASCII prints raw, as Python does for symbols like the euro.
+fn lx_repr_char(ch: string) -> string {
+    if (ch == "'") { return "\"'\""; }
+    if (ch == "\"") { return "'\"'"; }
+    if (ch == "\t") { return "'\\t'"; }
+    if (ch == "\n") { return "'\\n'"; }
+    if (ch == "\r") { return "'\\r'"; }
+    if (ch == "\\") { return "'\\\\'"; }
+    let c: int = ord(ch);
+    if (c < 32 || c == 127) { return "'\\x" + lx_hex2(c) + "'"; }
+    if (c >= 128 && c <= 160) { return "'\\x" + lx_hex2(c) + "'"; }
+    if (c == 173) { return "'\\x" + lx_hex2(c) + "'"; }
+    if (c == 8232 || c == 8233) { return "'\\u" + j_hex4(c) + "'"; }
+    if (c == 8239 || c == 8287) { return "'\\u" + j_hex4(c) + "'"; }
+    if (c == 12288) { return "'\\u" + j_hex4(c) + "'"; }
+    if (c >= 8192 && c <= 8207) { return "'\\u" + j_hex4(c) + "'"; }
+    if (c >= 8234 && c <= 8238) { return "'\\u" + j_hex4(c) + "'"; }
+    if (c >= 8288 && c <= 8303) { return "'\\u" + j_hex4(c) + "'"; }
+    if (c == 65279) { return "'\\u" + j_hex4(c) + "'"; }
+    if (c >= 65529 && c <= 65531) { return "'\\u" + j_hex4(c) + "'"; }
+    return "'" + ch + "'";
+}
+
 fn lx_string_value(raw: string, line: int, column: int) -> string {
     // raw excludes the surrounding quotes but keeps backslash escapes.
     // Decode exactly like the Python lexer.
@@ -304,7 +337,7 @@ fn lex_tokenize(source: string, lang: string) -> list[Token] {
             lx_add(st, "SYMBOL", ch, line, col);
             continue;
         }
-        throw "Karakter tidak dikenal: '" + ch + "'";
+        throw "Karakter tidak dikenal: " + lx_repr_char(ch);
     }
     lx_add(st, "EOF", "", st.line, st.column);
     return st.tokens;

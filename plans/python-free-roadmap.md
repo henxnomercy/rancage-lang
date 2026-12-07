@@ -49,7 +49,7 @@ Sumur A dulu. IR (RANCAGE-IR 0.2) adalah batas stabil; jangan diubah selama tran
 - **Terima:** runtime JS/lain setara Python VM pada seluruh korpus + limits; jadi default `cage run --target <baru>`.
 - **Gate:** parity harness `agree=N`, node test hijau.
 - **Dep:** F2.
-- **STATUS SEBAGIAN.** Kesetaraan sudah tercapai lewat Go (`85/85 disagree=0`, plus 32/32 ujung-ke-ujung tanpa Python) dan `native` sudah terpasang sebagai `cage run --target native`. **Belum jadi default:** `cage run` masih memakai VM Python. Mengubah default adalah keputusan owner (impact: semua pengguna existing).
+- **STATUS SELESAI.** `cage run` sekarang default ke `native` (Go VM). Kesetaraan: `85/85 disagree=0` plus 32/32 ujung-ke-ujung tanpa Python. Kalau `govm.exe` tidak ada, default jatuh ke VM referensi dengan peringatan di stderr; `--target vm` tetap jalur lama dan `--target native` eksplisit tetap gagal keras bila runtime tidak ada.
 
 ### F4 — Distribusi tanpa interpreter Python
 - **Owner:** Builder (build script) + QA (smoke test).
@@ -59,24 +59,35 @@ Sumur A dulu. IR (RANCAGE-IR 0.2) adalah batas stabil; jangan diubah selama tran
 - **Dep:** F3 (runtime produksi) + F2 (compiler mandiri).
 - **STATUS SELESAI.** `build-standalone.ps1` hijau: freeze → verify → go test → build → cek tanpa file Python → smoke (`--version`, `run`, `check`, `dump-ir`) → ZIP. Artefak `dist/cage-standalone-windows-x64/cage.exe` 4.831.232 byte, statis, tidak butuh Go maupun Python di mesin target.
 
-### Divergensi diketahui (bukan blocker, belum diperbaiki)
-Teks error lexer untuk karakter tak tercetak berbeda: oracle Python memakai `repr` (`Karakter tidak dikenal: '\ufeff'`), self-host `lexer.rcg:307` mencetak karakter mentah (`'﻿'`). Kategori error dan kode keluar **cocok** (sama-sama 1 / sintaks), jadi gate S3–S6 tidak menangkapnya. Sudah ada sejak `172dccd`, bukan akibat pembekuan F4. Diperbaiki kalau owner mau teks error jadi bagian kontrak paritas: butuh `repr` mini di `.rcg`, lalu freeze ulang + pin ulang korpus.
+### Divergensi diketahui (bukan blocker)
+Teks error lexer sekarang sama dengan oracle (`repr` mini di `lexer.rcg:lx_repr_char`) untuk semua karakter yang diuji, kecuali dua kelas **semantik**, bukan teks:
+- `\x00` di sumber: oracle memakai `"\0"` sebagai sentinel EOF (`lexer.py:132`), jadi NUL memotong program diam-diam; self-host menolaknya.
+- Huruf non-ASCII (`é`, `中`): oracle menerima lewat `ch.isalpha()`, self-host ASCII-only.
+
+Keduanya dipin di `tools/verify_standalone.py` (`KNOWN_TEXT_DIVERGENCE`), jadi perubahan ke arah mana pun menggagalkan verifikasi. Menyamakan artinya mengubah bahasa: sentinel oracle atau tabel huruf Unicode di `.rcg`.
 
 ### F5 — Lepas dari bahasa implementasi asing (Sumur A + B sekaligus)
-Go sudah tidak lagi menjadi bagian dari distribusi (F4), tetapi Go masih menjadi **bahasa implementasi** VM dan satu-satunya compiler beku dibangun oleh Python. Untuk lepas sepenuhnya:
-- **Opsi A — self-compile:** `vm.rcg` + compiler `.rcg` dibekukan dari IR yang dihasilkan oleh dirinya sendiri (bootstrap murni `.rcg`, tanpa Go/Python/C). Butuh compiler yang bisa mengeluarkan kode mesin, bukan hanya IR.
-- **Opsi B — native-code backend:** tambah tahap `.rcg` → IR → mesin (x86-64/ARM64). Spec change besar: butuh ABI, panggilan sistem, dan linker story.
-- **Opsi C — tetap:** IR + VM kecil yang ditulis ulang di `.rcg` itu sendiri, didistribusikan sebagai IR beku. Paling ringan, tetap butuh satu bootstrapper.
-- **Keputusan owner dulu.** Ini mengubah batas IR atau menambah tahap kompilasi baru, jadi di luar wewenang Lead.
+**Arah sudah disetujui owner: lepas Go.** Go hilang dari distribusi sejak F4, tetapi masih menjadi bahasa implementasi VM; sampai ada backend kode mesin, Go tetap dibutuhkan sebagai *bootstrap* saat build.
+
+Opsi A (self-compile) dan B (native-code backend) bermuara pada hal yang sama: generator kode mesin, karena self-compile hanya mungkin kalau compiler bisa mengeluarkan kode mesin. Opsi C (VM ditulis ulang dalam `.rcg`) ditolak: VM itu sendiri tetap butuh host untuk dijalankan, jadi masalahnya hanya berpindah.
+
+Target: **Windows x64, PE statis, tanpa libc**, karena itu satu-satunya host yang saat ini teruji. Daftar milestone, tiap satu punya gate:
+
+- **M1 — Batas opcode.** Tetapkan subhimpunan opcode yang wajib didukung backend pertama (`PUSH/LOAD/STORE/ADD/.../CALL/RETURN/JUMP_IF_FALSE/MAKE_LIST/GET_INDEX/PRINT` + try/catch), dan apa yang ditolak dengan pesan jelas. Gate: dokumen + tes yang mengunci daftar.
+- **M2 — Codegen di `.rcg`.** `selfhost/src/codegen.rcg` menurunkan IR ke byte mesin untuk subhimpunan M1, dijalankan oleh compiler beku yang ada (bootstrap sekali jalan). Gate: `hello.rcg` → `.exe` yang jalan dan outputnya sama dengan VM.
+- **M3 — Korpus penuh.** M2 diperluas sampai 85 kasus paritas lolos sebagai biner native. Gate: parity harness baru `native_parity.py`, `agree=85`.
+- **M4 — Bootstrap mandiri.** Biner native mengompilasi `codegen.rcg` + compiler sendiri, lalu membangun ulang dirinya; hasil build kedua identik dengan yang pertama. Gate: bit-for-bit reproducible, dan `go` tidak dibutuhkan lagi.
+
+Batas IR tidak berubah sampai M2 selesai; perubahan ABI/syscall adalah spec change dan masuk ke catatan M1.
 - **Dep:** F4 selesai.
 
 ## Keputusan owner yang dibutuhkan
 1. Bahasa runtime F1/F3: **TERJAWAB — Go** (`tools/go-vm/`, stdlib saja, statis, lolos parity).
-2. Jadikan `native` default untuk `cage run`? (F3 sisa; mengubah perilaku semua pengguna existing.)
-3. Jadwal tiap fase.
-4. Alokasi dual-VM maintenance selama transisi.
-5. Apakah typed IR jadi prasyarat (RPR-PROPOSAL §8.2).
-6. Arah F5: opsi A (self-compile), B (native-code backend), atau C (VM kecil dalam `.rcg`).
+2. `native` default untuk `cage run`: **TERJAWAB — ya**, sudah aktif.
+3. Teks error ikut kontrak paritas: **TERJAWAB — ya**, `repr` mini + cek regresi.
+4. Arah F5: **TERJAWAB — lepas Go**, rencana M1–M4 di atas.
+5. Jadwal tiap milestone F5 dan alokasi maintenance dua VM selama transisi.
+6. Apakah typed IR jadi prasyarat (RPR-PROPOSAL §8.2).
 
 ## Yang TIDAK boleh berubah
 - IR version / opcode / error category selama F1–F3.

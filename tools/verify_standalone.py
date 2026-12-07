@@ -8,6 +8,9 @@ For every pinned corpus source this runs two paths and compares bytes:
 and the same pair for dump-ir. No Python is involved in the standalone path;
 this script only reads its output to compare.
 
+It also compares the lexer error text for a matrix of characters, because the
+reference interpolates repr(ch) and the self-host lexer has to escape alike.
+
 Usage:
     py -3 tools/verify_standalone.py [--only NAME] [--json-out FILE]
 """
@@ -19,10 +22,26 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CAGE = ROOT / "tools" / "go-vm" / "cage.exe"
+
+# Characters whose lexer error text must match byte for byte. The reference
+# interpolates repr(ch), so the standalone lexer has to escape the same way
+# (selfhost/src/lexer.rcg, lx_repr_char).
+REPR_CHARS = (
+    [chr(c) for c in range(0x20)]
+    + [chr(0x7F), "\xa0", "\xad", "\u200b", "\ufeff", "\u3000"]
+    + list("éñü中\U0001F600#@$?~`&^%!")
+)
+
+# Known semantic divergences, not error text. The oracle uses "\0" as its EOF
+# sentinel (lexer.py:132), so a NUL byte silently truncates the source, and it
+# accepts Unicode letters as identifiers (ch.isalpha()). The self-host lexer
+# does neither. Pinned so a change in either direction shows up.
+KNOWN_TEXT_DIVERGENCE = {"\x00", "\u00e9", "\u00f1", "\u00fc", "\u4e2d"}
 
 # name -> (path, lang), mirroring selfhost/gate.py SOURCES.
 CORPUS = [
@@ -53,9 +72,14 @@ def gate_env() -> dict[str, str]:
 
 
 def ref(command: list[str], path: Path, lang: str) -> subprocess.CompletedProcess:
+    # --target vm pins the reference VM: `run` now defaults to native, and this
+    # script's whole point is native versus the Python reference. dump-ir has no
+    # target flag, so only `run` gets it.
+    argv = [sys.executable, "-m", "rancage", *command, str(path), "--lang", lang]
+    if command == "run":
+        argv += ["--target", "vm"]
     return subprocess.run(
-        [sys.executable, "-m", "rancage", *command, str(path), "--lang", lang],
-        capture_output=True, cwd=str(ROOT), env=gate_env(), timeout=1800,
+        argv, capture_output=True, cwd=str(ROOT), env=gate_env(), timeout=1800,
     )
 
 
@@ -64,6 +88,17 @@ def standalone(command: list[str], path: Path, lang: str) -> subprocess.Complete
         [str(CAGE), *command, str(path), "--lang", lang],
         capture_output=True, cwd=str(ROOT), timeout=1800,
     )
+
+
+def run_text(command: list[str], text: str, env: dict[str, str]) -> tuple[int, bytes]:
+    """Run one source string and return (exit code, stdout+stderr, CRLF->LF)."""
+    with tempfile.TemporaryDirectory(prefix="rcg-text-") as tmp:
+        path = Path(tmp) / "case.rcg"
+        path.write_text(text, encoding="utf-8", newline="\n")
+        proc = subprocess.run(
+            [*command, str(path)], capture_output=True, env=env, timeout=1800
+        )
+    return proc.returncode, (proc.stdout + proc.stderr).replace(b"\r\n", b"\n")
 
 
 def norm(proc: subprocess.CompletedProcess) -> tuple[int, bytes, bytes]:
@@ -109,12 +144,34 @@ def main() -> int:
             mark = "OK  " if same else "FAIL"
             print(f"  {mark} {name:16} {command:8} rc={b[0]} out={len(b[1])}B err={len(b[2])}B")
 
+    # Lexer error text must equal the oracle's repr(), except the pinned
+    # semantic divergences, which must keep diverging.
+    text_checked = 0
+    env = gate_env()
+    py_run = [sys.executable, "-m", "rancage", "run", "--target", "vm"]
+    for ch in REPR_CHARS:
+        src = "fn main() -> int { return 0; }\n" + ch + "\n"
+        a = run_text(py_run, src, env)
+        b = run_text([str(CAGE), "run"], src, env)
+        same = a == b
+        known = ch in KNOWN_TEXT_DIVERGENCE
+        text_checked += 1
+        if known == same:
+            failures += 1
+            label = f"U+{ord(ch):04X}"
+            reason = "matched but is pinned as divergent" if same else "differed but must match"
+            print(f"  FAIL error-text {label}: {reason}")
+            print(f"   ref  rc={a[0]} {a[1][:160]!r}")
+            print(f"   cage rc={b[0]} {b[1][:160]!r}")
+
     if args.json_out:
         Path(args.json_out).write_text(json.dumps(rows, indent=1), encoding="utf-8")
 
     total = len(rows)
+    matched = sum(1 for row in rows if row["match"])
     print(f"STANDALONE {'PASS' if not failures else 'FAIL'} "
-          f"cases={total} match={total - failures} disagree={failures}")
+          f"cases={total} match={matched} disagree={total - matched} "
+          f"error_text={text_checked} failures={failures}")
     for row in rows:
         if row["match"]:
             continue

@@ -220,7 +220,7 @@ def drive_run(
             "--limit-depth", str(limits[1]),
             "--limit-units", str(limits[2]),
         ]
-    return run(command)
+    return run(command, timeout=600)
 
 
 def drive_run_explicit(path: Path, limits: tuple[int, int, int]) -> subprocess.CompletedProcess:

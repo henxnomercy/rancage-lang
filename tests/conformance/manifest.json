@@ -563,6 +563,134 @@
       "expected_stdout": "true\ntrue\ntrue\n",
       "expected_error_phase": null,
       "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_collections",
+      "fixture": "../../../selfhost/expected/ir/collections.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_control_flow",
+      "fixture": "../../../selfhost/expected/ir/control_flow.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "0\n1\n2\n3\n4\nfinished",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_floats",
+      "fixture": "../../../selfhost/expected/ir/floats.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "1.5\n1e+20\n1e-05\n1e+16\n0.0001",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_functions",
+      "fixture": "../../../selfhost/expected/ir/functions.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "144",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_hello",
+      "fixture": "../../../selfhost/expected/ir/hello.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "Hello from RANCAGE\nRANCAGE v0.1 is running.",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_hello_su",
+      "fixture": "../../../selfhost/expected/ir/hello_su.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "3\n0\n2\n4\n4",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_longline",
+      "fixture": "../../../selfhost/expected/ir/longline.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "240",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_minimal",
+      "fixture": "../../../selfhost/expected/ir/minimal.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_nested",
+      "fixture": "../../../selfhost/expected/ir/nested.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "9\n2",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_operator_prec",
+      "fixture": "../../../selfhost/expected/ir/operator_prec.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "7",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_records",
+      "fixture": "../../../selfhost/expected/ir/records.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "30",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_test_batas_vm",
+      "fixture": "../../../selfhost/expected/ir/test_batas_vm.json",
+      "expected_outcome": "error",
+      "expected_stdout": "",
+      "expected_error_phase": "execute",
+      "expected_error_category": "RESOURCE_LIMIT"
+    },
+    {
+      "id": "ir_test_kontrol_su",
+      "fixture": "../../../selfhost/expected/ir/test_kontrol_su.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "10\n404\n40\n50\n100",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_test_wasm_su",
+      "fixture": "../../../selfhost/expected/ir/test_wasm_su.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "120",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_trycatch",
+      "fixture": "../../../selfhost/expected/ir/trycatch.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "negatif",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
+    },
+    {
+      "id": "ir_unicode",
+      "fixture": "../../../selfhost/expected/ir/unicode.json",
+      "expected_outcome": "pass",
+      "expected_stdout": "3\n1\ndia berkata: \"halo\"\nC:\\tmp\nkiri\tkanan",
+      "expected_error_phase": null,
+      "expected_error_category": "OK"
     }
   ]
 }

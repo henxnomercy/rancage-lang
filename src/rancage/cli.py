@@ -278,8 +278,12 @@ def _run_native(ir: dict[str, Any], limits: Limits) -> int:
             print(proc.stderr, file=sys.stderr)
         return 1
 
-    sys.stdout.write(result.get("stdout", ""))
-    if result.get("stdout", ""):
+    text = result.get("stdout", "")
+    sys.stdout.write(text)
+    # govm joins printed lines with LF and keeps a trailing LF, exactly like the
+    # reference VM. Only add one when a line arrived without it, so the native
+    # path does not print a blank line after every program.
+    if text and not text.endswith("\n"):
         sys.stdout.write("\n")
 
     if result.get("status") != "pass" or result.get("errorCategory") != "OK":
@@ -407,8 +411,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--target",
         dest="run_target",
         choices=("vm", "wasm", "native"),
-        default="vm",
-        help="Target runtime (default: vm)",
+        default=None,
+        help="Target runtime (default: native)",
     )
     run.add_argument(
         "--version",
@@ -562,11 +566,37 @@ def _parse_limit_flags(args) -> dict[str, int] | None:
     return overrides
 
 
+def _resolve_run_target(args) -> str:
+    """Return the runtime to use, defaulting to native.
+
+    Native is the default because it needs no Python once the IR exists. A
+    source checkout without a built govm.exe still works: say so once on stderr
+    and fall back to the reference VM rather than failing every run.
+    """
+    target = getattr(args, "run_target", None)
+    if target is not None:
+        # An explicit --target native must fail loudly when the runtime is
+        # missing; only the implied default falls back.
+        return target
+    if GOVM.is_file():
+        return "native"
+    print(
+        colorize(
+            f"Peringatan: runtime native tidak ditemukan ({GOVM}); "
+            "memakai VM referensi",
+            "warning",
+        ),
+        file=sys.stderr,
+    )
+    return "vm"
+
+
 def _handle_run(args) -> int:
     overrides = _parse_limit_flags(args)
     if overrides is None:
         return 2
-    if getattr(args, "run_target", "vm") == "wasm" and overrides:
+    run_target = _resolve_run_target(args)
+    if run_target == "wasm" and overrides:
         print(
             "Error: --target wasm tidak mendukung opsi batas "
             "(--max-steps/--max-depth/--max-allocated-units); jalankan di VM",
@@ -587,7 +617,7 @@ def _handle_run(args) -> int:
         return 2
 
     # Check for manifest [limits] when --target wasm is used
-    if getattr(args, "run_target", "vm") == "wasm":
+    if run_target == "wasm":
         if resolved.has_manifest_limits:
             print(
                 "Error: --target wasm tidak mendukung batas manifest [limits]; pakai target VM atau hapus [limits]",
@@ -626,9 +656,9 @@ def _handle_run(args) -> int:
         except (RancageSyntaxError, RancageTypeError, RancageImportError, OSError, ValueError) as exc:
             print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
-        if getattr(args, "run_target", "vm") == "native":
+        if run_target == "native":
             return _run_native(ir, limits)
-        if getattr(args, "run_target", "vm") == "wasm":
+        if run_target == "wasm":
             try:
                 wasm_bytes = compile_ir_to_wasm(ir)
             except RancageWasmError as exc:
@@ -646,7 +676,7 @@ def _handle_run(args) -> int:
             print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
         ir = vm.program
-        if getattr(args, "run_target", "vm") == "native":
+        if run_target == "native":
             return _run_native(ir, limits)
         vm = VirtualMachine(ir, **limits.as_kwargs())
         return vm.run()
