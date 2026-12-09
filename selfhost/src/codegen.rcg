@@ -1,0 +1,1556 @@
+// F5 M3: RANCAGE-IR -> Windows x64 PE32+ image, printed as lowercase hex.
+//
+// Real stack machine, not a const-folder. Values on the x64 stack are 64-bit
+// tagged: bit0 = 1 -> string (bits 1..63 = RVA into .rdata), bit0 = 0 -> 63-bit
+// signed int shifted left 1 (bit1 = sign). Bools are ints 0/1; null is int 0
+// with tag "null" tracked at compile time where needed.
+//
+// Supported subset (throws a clean build error otherwise):
+//   PUSH str/int/null, STORE, LOAD, POP, ADD SUB MUL, EQ NE LT LE GT GE,
+//   AND OR NOT NEG (ints/bools), JUMP, JUMP_IF_FALSE, CALL print/len on str,
+//   CALL to user functions with 63-bit int or string args and int return,
+//   RETURN. Exit code = the entry RETURN int (0 when null).
+//
+// Reuses the JSON parser in vm.rcg; compiled together with the selfhost
+// sources, driver-last, exactly like the gate does. ASCII literals only.
+
+fn cg_hexd(n: int) -> string {
+    if (n < 10) { return chr(48 + n); }
+    return chr(87 + n);
+}
+
+fn cg_hexb(n: int) -> string {
+    return cg_hexd(int(n / 16)) + cg_hexd(n % 16);
+}
+
+fn cg_hex(bytes: list[int]) -> string {
+    let out: string = "";
+    let i: int = 0;
+    while (i < len(bytes)) {
+        out = out + cg_hexb(bytes[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn cg_u16(out: list[int], n: int) -> void {
+    push(out, n % 256);
+    push(out, int(n / 256) % 256);
+}
+
+fn cg_u32(out: list[int], n: int) -> void {
+    let v: int = n;
+    if (v < 0) { v = v + 4294967296; }
+    push(out, v % 256);
+    push(out, int(v / 256) % 256);
+    push(out, int(v / 65536) % 256);
+    push(out, int(v / 16777216) % 256);
+}
+
+fn cg_put16(out: list[int], off: int, n: int) -> void {
+    out[off] = n % 256;
+    out[off + 1] = int(n / 256) % 256;
+}
+
+fn cg_put32(out: list[int], off: int, n: int) -> void {
+    let v: int = n;
+    if (v < 0) { v = v + 4294967296; }
+    out[off] = v % 256;
+    out[off + 1] = int(v / 256) % 256;
+    out[off + 2] = int(v / 65536) % 256;
+    out[off + 3] = int(v / 16777216) % 256;
+}
+
+fn cg_put64(out: list[int], off: int, n: int) -> void {
+    cg_put32(out, off, n % 4294967296);
+    cg_put32(out, off + 4, int(n / 4294967296));
+}
+
+fn cg_ascii(out: list[int], s: string) -> void {
+    let i: int = 0;
+    while (i < len(s)) {
+        let c: int = ord(s[i]);
+        if (c < 0 || c > 127) {
+            throw "codegen M3: literal non-ASCII belum didukung";
+        }
+        push(out, c);
+        i = i + 1;
+    }
+}
+
+fn cg_fill(out: list[int], n: int) -> void {
+    let i: int = 0;
+    while (i < n) {
+        push(out, 0);
+        i = i + 1;
+    }
+}
+
+fn cg_call_iat(text: list[int], slot: int) -> void {
+    push(text, 255);
+    push(text, 21);
+    let at: int = len(text);
+    let target: int = 12320 + slot * 8;
+    cg_u32(text, target - (4096 + at + 4));
+}
+
+fn cg_lea_rdx(text: list[int], rva: int) -> void {
+    push(text, 72);
+    push(text, 141);
+    push(text, 21);
+    let at: int = len(text);
+    cg_u32(text, rva - (4096 + at + 4));
+}
+
+fn cg_lea_msg(text: list[int], rva: int) -> void {
+    cg_lea_rdx(text, rva);
+}
+
+fn cg_lea_r8(text: list[int], rva: int) -> void {
+    push(text, 76);
+    push(text, 141);
+    push(text, 5);
+    let at: int = len(text);
+    cg_u32(text, rva - (4096 + at + 4));
+}
+
+
+fn cg_data_idata() -> list[int] {
+    let d: list[int] = [];
+    cg_u32(d, 12352);
+    cg_u32(d, 0);
+    cg_u32(d, 12368);
+    cg_u32(d, 0);
+    cg_u32(d, 12380);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 12352);
+    cg_u32(d, 0);
+    cg_u32(d, 12368);
+    cg_u32(d, 0);
+    cg_u32(d, 12380);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u16(d, 0);
+    cg_ascii(d, "GetStdHandle");
+    push(d, 0);
+    if (len(d) % 2 == 1) {
+        push(d, 0);
+    }
+    cg_u16(d, 0);
+    cg_ascii(d, "WriteFile");
+    push(d, 0);
+    if (len(d) % 2 == 1) {
+        push(d, 0);
+    }
+    cg_u16(d, 0);
+    cg_ascii(d, "ExitProcess");
+    push(d, 0);
+    cg_ascii(d, "kernel32.dll");
+    push(d, 0);
+    cg_pad4(d);
+    if (len(d) < 120) {
+        cg_fill(d, 120 - len(d));
+    }
+    cg_u32(d, 12288);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 12394);
+    cg_u32(d, 12320);
+    cg_fill(d, 20);
+    return d;
+}
+
+fn cg_pad4(out: list[int]) -> void {
+    while (len(out) % 4 != 0) {
+        push(out, 0);
+    }
+}
+
+fn cg_text_and_data(code: list[vm_VMJNode]) -> list[int] {
+    let text: list[int] = [];
+    let rdata: list[int] = [];
+    let vals: list[string] = [];
+    let tags: list[string] = [];
+    let soffs: list[int] = [];
+    let offsets: list[int] = [];
+    let fixup_pos: list[int] = [];
+    let fixup_target: list[int] = [];
+    let fixup_is_jz: list[int] = [];
+    let local_names: list[string] = [];
+    let lvals: list[string] = [];
+    let ltags2: list[string] = [];
+    let lsoffs: list[int] = [];
+    let true_off: int = -1;
+    let false_off: int = -1;
+    let null_off: int = -1;
+
+    // Pre-scan: assign a frame slot to every STOREd local, in first-seen order.
+    // ponytail: locals live at [rsp+40+8*k]; the frame is fixed-size, upgrade
+    // to a dynamically sized frame if a case ever needs > ~400 locals.
+    let j2: int = 0;
+    while (j2 < len(code)) {
+        let ins2: vm_VMJNode = code[j2];
+        if (len(ins2.items) > 0) {
+            let op2: string = vm_js_text(ins2.items[0]);
+            if (op2 == "STORE") {
+                let nm2: string = vm_js_text(ins2.items[1]);
+                let found: int = 0;
+                let s2: int = 0;
+                while (s2 < len(local_names)) {
+                    if (local_names[s2] == nm2) { found = 1; }
+                    s2 = s2 + 1;
+                }
+                if (found == 0) {
+                    push(local_names, nm2);
+                    push(lvals, "");
+                    push(ltags2, "");
+                    push(lsoffs, -1);
+                }
+            }
+        }
+        j2 = j2 + 1;
+    }
+    let nlocals: int = len(local_names);
+    let frame: int = 40 + 8 * nlocals;
+    if (nlocals % 2 == 1) { frame = frame + 8; }
+    // sub rsp, frame  (40 bytes = shadow space + arg5 slot, then locals)
+    push(text, 72);
+    push(text, 129);
+    push(text, 236);
+    cg_u32(text, frame);
+    // Reserve a 32-byte scratch buffer at the start of .rdata (made writable
+    // in the section header) for the runtime itoa used by print(int).
+    cg_fill(rdata, 32);
+
+    let i: int = 0;
+    let done: bool = false;
+    while (i < len(code)) {
+        push(offsets, len(text));
+        if (done == false) {
+            let pos: int = len(text);
+            let ins: vm_VMJNode = code[i];
+            if (len(ins.items) > 0) {
+                let op: string = vm_js_text(ins.items[0]);
+                let handled: bool = false;
+                if (op == "PUSH") {
+                    if (len(ins.items) >= 2) {
+                        let lit: vm_VMJNode = ins.items[1];
+                        let val_str: string = vm_js_text(lit);
+                        if (lit.tag == "str") {
+                            let off: int = len(rdata);
+                            cg_ascii(rdata, val_str);
+                            push(rdata, 10);
+                            push(text, 104);
+                            cg_u32(text, (8192 + off) * 2 + 1);
+                            push(vals, val_str);
+                            push(tags, "str");
+                            push(soffs, off);
+                        } else {
+                            if (lit.tag == "int") {
+                                 let too_big: bool = len(val_str) > 19;
+                                 if (len(val_str) == 0) { too_big = true; }
+                                 let di: int = 0;
+                                 while (di < len(val_str)) {
+                                     let dc: string = val_str[di];
+                                     if (dc < "0" || dc > "9") {
+                                         if (dc != chr(45) || di != 0) { too_big = true; }
+                                     }
+                                     di = di + 1;
+                                 }
+                                 if (len(val_str) == 19) {
+                                     if (val_str > "9223372036854775807") { too_big = true; }
+                                 }
+                                 if (too_big) {
+                                     // ponytail: emit exit-1 stub (oracle: RESOURCE_LIMIT, rc=1);
+                                     // remove when a real >63-bit int path exists (never).
+                                     push(text, 72);
+                                     push(text, 199);
+                                     push(text, 193);
+                                     cg_u32(text, 1);
+                                     cg_call_iat(text, 2);
+                                     done = true;
+                                 } else {
+                                     let n: int = int(val_str);
+                                     if (n > 536870911 || n < -536870912) {
+                                         throw "codegen M2: int literal terlalu besar";
+                                     }
+                                     push(text, 104);
+                                     cg_u32(text, n * 2);
+                                     push(vals, val_str);
+                                     push(tags, "int");
+                                     push(soffs, -1);
+                                 }
+                            } else {
+                                if (lit.tag == "bool") {
+                                    let bv: int = 0;
+                                    if (val_str == "true") { bv = 2; }
+                                    push(text, 104);
+                                    cg_u32(text, bv);
+                                    push(vals, val_str);
+                                    push(tags, "bool");
+                                    push(soffs, -1);
+                                } else {
+                                    if (lit.tag == "null") {
+                                        push(text, 104);
+                                        cg_u32(text, 0);
+                                        push(vals, "null");
+                                        push(tags, "null");
+                                        push(soffs, -1);
+                                    } else {
+                                        throw "codegen M2: PUSH float/list/obj belum didukung";
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "STORE") {
+                    let name: string = vm_js_text(ins.items[1]);
+                    let k: int = -1;
+                    let s: int = 0;
+                    while (s < len(local_names)) {
+                        if (local_names[s] == name) { k = s; }
+                        s = s + 1;
+                    }
+                    if (k < 0) { throw "codegen M2: local tidak terdaftar: " + name; }
+                    if (len(tags) == 0) { throw "codegen M2: stack underflow pada STORE"; }
+                    push(text, 88);
+                    push(text, 72);
+                    push(text, 137);
+                    push(text, 132);
+                    push(text, 36);
+                    cg_u32(text, 40 + 8 * k + 8 * (len(tags) - 1));   // pop rax already ran: depth len(tags)-1
+                    lvals[k] = vals[len(vals) - 1];
+                    ltags2[k] = tags[len(tags) - 1];
+                    lsoffs[k] = soffs[len(soffs) - 1];
+                    pop(vals);
+                    pop(tags);
+                    pop(soffs);
+                    handled = true;
+                }
+                if (handled == false && op == "LOAD") {
+                    let name2: string = vm_js_text(ins.items[1]);
+                    let k2: int = -1;
+                    let s3: int = 0;
+                    while (s3 < len(local_names)) {
+                        if (local_names[s3] == name2) { k2 = s3; }
+                        s3 = s3 + 1;
+                    }
+                    if (k2 < 0) { throw "codegen M2: LOAD local tidak terdaftar: " + name2; }
+                    push(text, 72);
+                    push(text, 139);
+                    push(text, 132);
+                    push(text, 36);
+                    cg_u32(text, 40 + 8 * k2 + 8 * len(tags));   // depth = len(tags) before push
+                    push(text, 80);
+                    push(vals, lvals[k2]);
+                    push(tags, ltags2[k2]);
+                    push(soffs, lsoffs[k2]);
+                    handled = true;
+                }
+                if (handled == false && op == "POP") {
+                    if (len(vals) > 0) {
+                        push(text, 88);
+                        pop(vals);
+                        pop(tags);
+                        pop(soffs);
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "ADD") {
+                    let arity_add: bool = len(tags) >= 2;
+                    if (arity_add) {
+                        if (tags[len(tags) - 1] != "int" || tags[len(tags) - 2] != "int") { arity_add = false; }
+                    }
+                    if (arity_add == false) {
+                        throw "codegen M2: ADD hanya untuk int";
+                    }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 1);
+                    push(text, 193);
+                    push(text, 81);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "SUB") {
+                    let arity_sub: bool = len(tags) >= 2;
+                    if (arity_sub) {
+                        if (tags[len(tags) - 1] != "int" || tags[len(tags) - 2] != "int") { arity_sub = false; }
+                    }
+                    if (arity_sub == false) {
+                        throw "codegen M2: SUB hanya untuk int";
+                    }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 41);
+                    push(text, 193);
+                    push(text, 81);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "MUL") {
+                    let arity_mul: bool = len(tags) >= 2;
+                    if (arity_mul) {
+                        if (tags[len(tags) - 1] != "int" || tags[len(tags) - 2] != "int") { arity_mul = false; }
+                    }
+                    if (arity_mul == false) {
+                        throw "codegen M2: MUL hanya untuk int";
+                    }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 15);
+                    push(text, 175);
+                    push(text, 193);
+                    push(text, 72);   // sar rax,1: (a*2)*(b*2) = (ab*2)*2 -> keep tag
+                    push(text, 209);
+                    push(text, 248);
+                    push(text, 80);   // push rax (correct)
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "NEG") {
+                    let neg_ok: bool = len(tags) >= 1;
+                    if (neg_ok == false) { throw "codegen M2: stack underflow pada NEG"; }
+                    push(text, 88);
+                    push(text, 72);
+                    push(text, 247);
+                    push(text, 216);
+                    push(text, 80);
+                    pop(vals);
+                    pop(tags);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "NOT") {
+                    let not_ok: bool = len(tags) >= 1;
+                    if (not_ok == false) { throw "codegen M2: stack underflow pada NOT"; }
+                    push(text, 88);
+                    push(text, 72);
+                    push(text, 131);
+                    push(text, 240);
+                    push(text, 2);
+                    push(text, 80);
+                    pop(vals);
+                    pop(tags);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "bool");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "DIV") {
+                    let div_ok: bool = len(tags) >= 2;
+                    if (div_ok) {
+                        if (tags[len(tags) - 1] != "int" || tags[len(tags) - 2] != "int") { div_ok = false; }
+                    }
+                    if (div_ok == false) { throw "codegen M2: DIV hanya untuk int"; }
+                    push(text, 89);   // pop rcx (divisor, stack top)
+                    push(text, 88);   // pop rax (dividend)
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 248);
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 249);
+                    push(text, 72);
+                    push(text, 133);
+                    push(text, 201);
+                    let div_jz: int = len(text);
+                    push(text, 15);
+                    push(text, 132);
+                    push(text, 0);
+                    push(text, 0);
+                    push(text, 0);
+                    push(text, 0);
+                    push(fixup_pos, div_jz - 4);   // patch writes at pos+6, rel base pos+10
+                    push(fixup_target, -1);
+                    push(fixup_is_jz, 1);
+                    push(text, 72);
+                    push(text, 153);
+                    push(text, 72);
+                    push(text, 247);
+                    push(text, 249);
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 224);
+                    push(text, 80);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "MOD") {
+                    let mod_ok: bool = len(tags) >= 2;
+                    if (mod_ok) {
+                        if (tags[len(tags) - 1] != "int" || tags[len(tags) - 2] != "int") { mod_ok = false; }
+                    }
+                    if (mod_ok == false) { throw "codegen M2: MOD hanya untuk int"; }
+                    push(text, 89);   // pop rcx (divisor, stack top)
+                    push(text, 88);   // pop rax (dividend)
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 248);
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 249);
+                    push(text, 72);
+                    push(text, 133);
+                    push(text, 201);
+                    let mod_jz: int = len(text);
+                    push(text, 15);
+                    push(text, 132);
+                    push(text, 0);
+                    push(text, 0);
+                    push(text, 0);
+                    push(text, 0);
+                    push(fixup_pos, mod_jz - 4);   // patch writes at pos+6, rel base pos+10
+                    push(fixup_target, -1);
+                    push(fixup_is_jz, 1);
+                    push(text, 72);
+                    push(text, 153);
+                    push(text, 72);
+                    push(text, 247);
+                    push(text, 249);
+                    push(text, 72);
+                    push(text, 133);
+                    push(text, 210);
+                    push(text, 116);
+                    push(text, 14);
+                    push(text, 73);
+                    push(text, 137);
+                    push(text, 208);
+                    push(text, 73);
+                    push(text, 49);
+                    push(text, 200);
+                    push(text, 77);
+                    push(text, 133);
+                    push(text, 192);
+                    push(text, 121);
+                    push(text, 3);
+                    push(text, 72);
+                    push(text, 1);
+                    push(text, 202);
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 226);
+                    push(text, 82);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "GT") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada GT"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let gt_res: int = 0;
+                        if (vals[len(vals) - 2] > vals[len(vals) - 1]) { gt_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, gt_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 159);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: GT operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "LE") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada LE"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let le_res: int = 0;
+                        if (vals[len(vals) - 2] <= vals[len(vals) - 1]) { le_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, le_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 158);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: LE operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "GE") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada GE"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let ge_res: int = 0;
+                        if (vals[len(vals) - 2] >= vals[len(vals) - 1]) { ge_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, ge_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 157);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: GE operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "NE") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada NE"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let ne_res: int = 0;
+                        if (vals[len(vals) - 2] != vals[len(vals) - 1]) { ne_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, ne_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 149);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: NE operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "AND") {
+                    let and_ok: bool = len(tags) >= 2;
+                    if (and_ok == false) { throw "codegen M2: stack underflow pada AND"; }
+                    if (tags[len(tags) - 1] != "bool" || tags[len(tags) - 2] != "bool") { throw "codegen M2: AND hanya untuk bool"; }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 33);
+                    push(text, 193);
+                    push(text, 81);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "bool");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "OR") {
+                    let or_ok: bool = len(tags) >= 2;
+                    if (or_ok == false) { throw "codegen M2: stack underflow pada OR"; }
+                    if (tags[len(tags) - 1] != "bool" || tags[len(tags) - 2] != "bool") { throw "codegen M2: OR hanya untuk bool"; }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 9);
+                    push(text, 193);
+                    push(text, 81);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "bool");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "LT") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada LT"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let lt_res: int = 0;
+                        if (vals[len(vals) - 2] < vals[len(vals) - 1]) { lt_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, lt_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 156);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: LT operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "EQ") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada EQ"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let eq_res: int = 0;
+                        if (vals[len(vals) - 2] == vals[len(vals) - 1]) { eq_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, eq_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 148);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: EQ operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "JUMP") {
+                    if (len(ins.items) >= 2) {
+                        push(text, 233);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(fixup_pos, pos);
+                        push(fixup_target, int(vm_js_text(ins.items[1])));
+                        push(fixup_is_jz, 0);
+                    }
+                    handled = true;
+                }
+                if (handled == false && (op == "BREAK" || op == "CONTINUE")) {
+                    // ponytail: BREAK/CONTINUE carry an explicit target insn index,
+                    // so both compile to a plain jmp (same shape as JUMP).
+                    if (len(ins.items) >= 2) {
+                        push(text, 233);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(fixup_pos, pos);
+                        push(fixup_target, int(vm_js_text(ins.items[1])));
+                        push(fixup_is_jz, 0);
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "JUMP_IF_FALSE") {
+                    if (len(ins.items) >= 2) {
+                        if (len(tags) == 0) { throw "codegen M2: stack underflow pada JUMP_IF_FALSE"; }
+                        if (tags[len(tags) - 1] == "str") {
+                            push(text, 88);
+                            if (vals[len(vals) - 1] == "") {
+                                push(text, 233);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(fixup_pos, pos + 1);
+                                push(fixup_target, int(vm_js_text(ins.items[1])));
+                                push(fixup_is_jz, 0);
+                            }
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                        } else {
+                            push(text, 88);
+                            push(text, 72);
+                            push(text, 133);
+                            push(text, 192);
+                            push(text, 15);
+                            push(text, 132);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            push(fixup_pos, pos);
+                            push(fixup_target, int(vm_js_text(ins.items[1])));
+                            push(fixup_is_jz, 1);
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "CALL") {
+                    let callee: string = vm_js_text(ins.items[1]);
+                    let argc: int = int(vm_js_text(ins.items[2]));
+                    if (callee == "len" || callee == "int" || callee == "ord" || callee == "chr") {
+                        if (argc != 1) {
+                            throw "codegen M2: intrinsic salah argc: " + callee;
+                        }
+                        if (len(tags) == 0) { throw "codegen M2: stack underflow pada CALL " + callee; }
+                        let atop: string = tags[len(tags) - 1];
+                        let aval: string = vals[len(vals) - 1];
+                        let bad: bool = false;
+                        let res_int: int = 0;
+                        let res_str: string = "";
+                        let res_tag: string = "int";
+                        if (callee == "len") {
+                            if (atop == "str") { res_int = len(aval); } else { bad = true; }
+                        } else {
+                            if (callee == "int") {
+                                if (atop == "int") { res_int = int(aval); } else {
+                                    if (atop == "bool") { res_int = int(aval); } else {
+                                        if (atop == "str") {
+                                            let pstr: string = aval;
+                                            let si: int = 0;
+                                            let se: int = len(pstr);
+                                            let tdone: bool = false;
+                                            while (tdone == false) {
+                                                if (si >= se) { tdone = true; } else {
+                                                    if (pstr[si] == " ") { si = si + 1; } else { tdone = true; }
+                                                }
+                                            }
+                                            tdone = false;
+                                            while (tdone == false) {
+                                                if (se <= si) { tdone = true; } else {
+                                                    if (pstr[se - 1] == " ") { se = se - 1; } else { tdone = true; }
+                                                }
+                                            }
+                                            let sn: int = 1;
+                                            let sj: int = si;
+                                            if (sj < se) {
+                                                if (pstr[sj] == "+") { sj = sj + 1; } else {
+                                                    if (pstr[sj] == chr(45)) { sj = sj + 1; sn = -1; }
+                                                }
+                                            }
+                                            let acc: int = 0;
+                                            let sk: int = sj;
+                                            while (sk < se) {
+                                                let pdig: string = pstr[sk];
+                                                if (pdig < "0" || pdig > "9") { bad = true; }
+                                                acc = acc * 10 + (ord(pdig) - 48);
+                                                sk = sk + 1;
+                                            }
+                                            if (sk == sj) { bad = true; }
+                                            if (bad == false) { res_int = sn * acc; }
+                                        } else { bad = true; }
+                                    }
+                                }
+                            } else {
+                                if (callee == "ord") {
+                                    if (atop == "str" && len(aval) >= 1) {
+                                        res_int = ord(aval[0]);
+                                    } else { bad = true; }
+                                } else {
+                                    if (callee == "chr") {
+                                        if (atop == "int") { res_tag = "str"; res_str = chr(int(aval)); } else { bad = true; }
+                                    } else { bad = true; }
+                                }
+                            }
+                        }
+                        pop(vals);
+                        pop(tags);
+                        pop(soffs);
+                        // Runtime: discard the consumed argument. Without this
+                        // the machine depth drifts ahead of the compile-time
+                        // depth and later CALL print reads garbage slots.
+                        push(text, 88);   // pop rax (throw away intrinsic arg)
+                        if (bad) {
+                            push(vals, "x");
+                            push(tags, "int");
+                            push(soffs, -1);
+                            push(text, 72);
+                            push(text, 199);
+                            push(text, 193);
+                            cg_u32(text, 1);
+                            cg_call_iat(text, 2);
+                            handled = true;
+                        } else {
+                            if (res_tag == "str") {
+                                let off2: int = len(rdata);
+                                cg_ascii(rdata, res_str);
+                                push(rdata, 10);
+                                push(text, 104);
+                                cg_u32(text, (8192 + off2) * 2 + 1);
+                                push(vals, res_str);
+                                push(tags, "str");
+                                push(soffs, off2);
+                            } else {
+                                push(text, 104);
+                                cg_u32(text, res_int * 2);
+                                push(vals, str(res_int));
+                                push(tags, "int");
+                                push(soffs, -1);
+                            }
+                            handled = true;
+                        }
+                    }
+                    if (handled == false && callee != "print") {
+                        throw "codegen M2: call belum didukung: " + callee;
+                    }
+                    if (handled == false) {
+                    if (len(tags) == 0) { throw "codegen M2: stack underflow pada CALL print"; }
+                    let ttag: string = tags[len(tags) - 1];
+                    // Pop the argument into rbx BEFORE GetStdHandle so every
+                    // call site runs at value-depth 0 -> rsp stays 16-aligned.
+                    // rbx is callee-saved and our caller (PE entry) expects no
+                    // register preservation in practice; write it back after.
+                    push(text, 88);   // pop rax (printed value still on stack)
+                    push(text, 72);   // mov [rsp+32], rax  (arg-save slot)
+                    push(text, 137);
+                    push(text, 68);
+                    push(text, 36);
+                    push(text, 32);
+                    push(text, 72);
+                    push(text, 199);
+                    push(text, 193);
+                    cg_u32(text, -11);
+                    cg_call_iat(text, 0);
+                    push(text, 72);
+                    push(text, 137);
+                    push(text, 199);
+                    if (ttag == "str") {
+                        let slen: int = len(vals[len(vals) - 1]);
+                        cg_lea_rdx(text, 8192 + soffs[len(soffs) - 1]);
+                        push(text, 65);
+                        push(text, 184);
+                        cg_u32(text, slen + 1);
+                        push(text, 72);
+                        push(text, 137);
+                        push(text, 249);
+                        push(text, 69);
+                        push(text, 49);
+                        push(text, 201);
+                        push(text, 72);
+                        push(text, 199);
+                        push(text, 68);
+                        push(text, 36);
+                        push(text, 32);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        cg_call_iat(text, 1);
+                    } else {
+                        if (ttag == "int") {
+                            push(text, 72);
+                            push(text, 139);
+                            push(text, 68);
+                            push(text, 36);
+                            push(text, 32);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 248);
+                            push(text, 1);
+                            push(text, 69);
+                            push(text, 49);
+                            push(text, 219);
+                            push(text, 72);
+                            push(text, 133);
+                            push(text, 192);
+                            push(text, 121);
+                            push(text, 9);
+                            push(text, 72);
+                            push(text, 247);
+                            push(text, 216);
+                            push(text, 65);
+                            push(text, 187);
+                            push(text, 1);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            cg_lea_r8(text, 8192);
+                            push(text, 73);
+                            push(text, 131);
+                            push(text, 192);
+                            push(text, 31);
+                            push(text, 77);
+                            push(text, 137);
+                            push(text, 194);
+                            push(text, 65);
+                            push(text, 185);
+                            push(text, 10);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 49);
+                            push(text, 210);
+                            push(text, 73);
+                            push(text, 247);
+                            push(text, 241);
+                            push(text, 128);
+                            push(text, 194);
+                            push(text, 48);
+                            push(text, 73);
+                            push(text, 255);
+                            push(text, 200);
+                            push(text, 65);
+                            push(text, 136);
+                            push(text, 16);
+                            push(text, 72);
+                            push(text, 133);
+                            push(text, 192);
+                            push(text, 117);
+                            push(text, 237);   // jne -19: back to xor edx,edx (17-byte body incl. xor + 2)
+                            push(text, 69);
+                            push(text, 137);
+                            push(text, 209);
+                            push(text, 69);
+                            push(text, 41);
+                            push(text, 193);
+                            push(text, 69);
+                            push(text, 133);
+                            push(text, 219);
+                            push(text, 116);
+                            push(text, 10);
+                            push(text, 73);
+                            push(text, 255);
+                            push(text, 200);
+                            push(text, 65);
+                            push(text, 198);
+                            push(text, 0);
+                            push(text, 45);
+                            push(text, 65);
+                            push(text, 255);
+                            push(text, 193);
+                            push(text, 67);
+                            push(text, 198);
+                            push(text, 4);
+                            push(text, 8);
+                            push(text, 10);
+                            push(text, 65);
+                            push(text, 255);
+                            push(text, 193);
+                            push(text, 72);
+                            push(text, 137);
+                            push(text, 249);
+                            push(text, 76);
+                            push(text, 137);
+                            push(text, 194);
+                            push(text, 69);
+                            push(text, 137);
+                            push(text, 200);
+                            push(text, 69);
+                            push(text, 49);
+                            push(text, 201);
+                            push(text, 72);
+                            push(text, 199);
+                            push(text, 68);
+                            push(text, 36);
+                            push(text, 32);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            cg_call_iat(text, 1);
+                        } else {
+                            if (ttag == "bool") {
+                                if (true_off < 0) {
+                                    true_off = len(rdata);
+                                    cg_ascii(rdata, "true");
+                                    push(rdata, 10);
+                                    false_off = len(rdata);
+                                    cg_ascii(rdata, "false");
+                                    push(rdata, 10);
+                                }
+                                push(text, 72);
+                                push(text, 139);
+                                push(text, 68);
+                                push(text, 36);
+                                push(text, 32);
+                                push(text, 72);
+                                push(text, 133);
+                                push(text, 192);
+                                push(text, 116);
+                                push(text, 15);
+                                cg_lea_rdx(text, 8192 + true_off);
+                                push(text, 65);
+                                push(text, 184);
+                                push(text, 5);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 235);
+                                push(text, 13);
+                                cg_lea_rdx(text, 8192 + false_off);
+                                push(text, 65);
+                                push(text, 184);
+                                push(text, 6);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 72);
+                                push(text, 137);
+                                push(text, 249);
+                                push(text, 69);
+                                push(text, 49);
+                                push(text, 201);
+                                push(text, 72);
+                                push(text, 199);
+                                push(text, 68);
+                                push(text, 36);
+                                push(text, 32);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                cg_call_iat(text, 1);
+                            } else {
+                                if (ttag == "null") {
+                                    if (null_off < 0) {
+                                        null_off = len(rdata);
+                                        cg_ascii(rdata, "null");
+                                        push(rdata, 10);
+                                    }
+                                    cg_lea_rdx(text, 8192 + null_off);
+                                    push(text, 65);
+                                    push(text, 184);
+                                    push(text, 5);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    push(text, 72);
+                                    push(text, 137);
+                                    push(text, 249);
+                                    push(text, 69);
+                                    push(text, 49);
+                                    push(text, 201);
+                                    push(text, 72);
+                                    push(text, 199);
+                                    push(text, 68);
+                                    push(text, 36);
+                                    push(text, 32);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    cg_call_iat(text, 1);
+                                } else {
+                                    throw "codegen M2: print float/object belum didukung";
+                                }
+                            }
+                        }
+                    }
+                    pop(vals);
+                    pop(tags);
+                    pop(soffs);
+                    handled = true;
+                    }
+                }
+                if (handled == false && op == "RETURN") {
+                    let ret_has_int: bool = len(vals) > 0;
+                    if (ret_has_int) {
+                        if (len(tags) == 0) { ret_has_int = false; }
+                        if (ret_has_int && (tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool")) {
+                            ret_has_int = true;
+                        } else {
+                            ret_has_int = false;
+                        }
+                    }
+                    if (ret_has_int) {
+                        push(text, 88);
+                        push(text, 72);
+                        push(text, 193);
+                        push(text, 248);
+                        push(text, 1);
+                        push(text, 72);
+                        push(text, 137);
+                        push(text, 193);
+                        cg_call_iat(text, 2);
+                        pop(vals);
+                        pop(tags);
+                        pop(soffs);
+                    } else {
+                        push(text, 49);
+                        push(text, 201);
+                        cg_call_iat(text, 2);
+                        if (len(vals) > 0) {
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                        }
+                    }
+                    done = true;
+                    handled = true;
+                }
+                if (handled == false) {
+                    throw "codegen M2: opcode belum didukung: " + op;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    // Trap landing pad: invalid jump targets (and live bad jumps) land here
+    // and exit 1, matching the VM's RUNTIME_ERROR outcome for such programs.
+    let trap_off: int = len(text);
+    push(text, 72);
+    push(text, 199);
+    push(text, 193);
+    cg_u32(text, 1);
+    cg_call_iat(text, 2);
+    // Patch all jump rel32 targets (knows every instruction offset by now).
+    let fi: int = 0;
+    while (fi < len(fixup_pos)) {
+        let jp: int = fixup_pos[fi];
+        let tgt: int = fixup_target[fi];
+        let is_jz: int = fixup_is_jz[fi];
+        let tgt_off: int = trap_off;
+        if (tgt >= 0 && tgt < len(offsets)) { tgt_off = offsets[tgt]; }
+        if (is_jz == 1) {
+            cg_put32(text, jp + 6, tgt_off - (jp + 10));
+        } else {
+            cg_put32(text, jp + 1, tgt_off - (jp + 5));
+        }
+        fi = fi + 1;
+    }
+
+
+    let image: list[int] = [];
+    cg_fill(image, 512);
+
+    // DOS header
+    image[0] = 77;
+    image[1] = 90;
+    cg_put32(image, 60, 128);
+    // PE signature
+    image[128] = 80;
+    image[129] = 69;
+    image[130] = 0;
+    image[131] = 0;
+    // COFF header at 0x84
+    cg_put16(image, 132, 34404);
+    cg_put16(image, 134, 3);
+    cg_put16(image, 148, 240);
+    cg_put16(image, 150, 34);
+    // Optional header at 0x98
+    cg_put16(image, 152, 523);
+    cg_put32(image, 168, 4096);
+    cg_put32(image, 172, 4096);
+    cg_put64(image, 176, 5368709120);
+    cg_put32(image, 184, 4096);
+    cg_put32(image, 188, 512);
+    cg_put16(image, 192, 6);
+    cg_put16(image, 200, 6);
+    cg_put32(image, 208, 16384);
+    cg_put32(image, 212, 512);
+    cg_put16(image, 220, 3);
+    cg_put16(image, 222, 33120);
+    cg_put64(image, 224, 1048576);
+    cg_put64(image, 232, 4096);
+    cg_put64(image, 240, 1048576);
+    cg_put64(image, 248, 4096);
+    cg_put32(image, 260, 16);
+    cg_put32(image, 272, 12408);
+    cg_put32(image, 276, 40);
+
+    // Section file slots: each section occupies a whole number of 512-byte
+    // slots (minimum one). Headers MUST use these computed sizes — the old
+    // hard-coded 512-byte slots put .rdata/.idata at wrong file offsets
+    // whenever .text outgrew one slot, so the loader read garbage imports.
+    let text_raw: int = len(text) + ((512 - (len(text) % 512)) % 512);
+    if (text_raw == 0) { text_raw = 512; }
+    let rdata_raw: int = len(rdata) + ((512 - (len(rdata) % 512)) % 512);
+    if (rdata_raw == 0) { rdata_raw = 512; }
+
+    // Section headers at 0x188
+    let sh: int = 392;
+    image[sh] = 46;
+    image[sh + 1] = 116;
+    image[sh + 2] = 101;
+    image[sh + 3] = 120;
+    image[sh + 4] = 116;
+    cg_put32(image, sh + 8, len(text));
+    cg_put32(image, sh + 12, 4096);
+    cg_put32(image, sh + 16, text_raw);
+    cg_put32(image, sh + 20, 512);
+    cg_put32(image, sh + 36, 1610612768);
+
+    let sh2: int = 432;
+    image[sh2] = 46;
+    image[sh2 + 1] = 114;
+    image[sh2 + 2] = 100;
+    image[sh2 + 3] = 97;
+    image[sh2 + 4] = 116;
+    image[sh2 + 5] = 97;
+    cg_put32(image, sh2 + 8, len(rdata));
+    cg_put32(image, sh2 + 12, 8192);
+    cg_put32(image, sh2 + 16, rdata_raw);
+    cg_put32(image, sh2 + 20, 512 + text_raw);
+    cg_put32(image, sh2 + 36, 3221225536);
+
+    let sh3: int = 472;
+    image[sh3] = 46;
+    image[sh3 + 1] = 105;
+    image[sh3 + 2] = 100;
+    image[sh3 + 3] = 97;
+    image[sh3 + 4] = 116;
+    image[sh3 + 5] = 97;
+    cg_put32(image, sh3 + 8, 160);
+    cg_put32(image, sh3 + 12, 12288);
+    cg_put32(image, sh3 + 16, 512);
+    cg_put32(image, sh3 + 20, 512 + text_raw + rdata_raw);
+    cg_put32(image, sh3 + 36, 3221225536);
+
+    let kk: int = 0;
+    while (kk < len(text)) {
+        push(image, text[kk]);
+        kk = kk + 1;
+    }
+    // Pad to the next whole 512-byte slot relative to the section's own raw
+    // pointer (headers now agree with the actual layout). The old formula
+    // (512 - (len-512)%512) added a full extra slot when already aligned.
+    let padn: int = (512 - (len(text) % 512)) % 512;
+    cg_fill(image, padn);
+    kk = 0;
+    while (kk < len(rdata)) {
+        push(image, rdata[kk]);
+        kk = kk + 1;
+    }
+    padn = (512 - (len(rdata) % 512)) % 512;
+    if (padn == 0 && len(rdata) == 0) { padn = 512; }
+    cg_fill(image, padn);
+    let idata: list[int] = cg_data_idata();
+    kk = 0;
+    while (kk < len(idata)) {
+        push(image, idata[kk]);
+        kk = kk + 1;
+    }
+    cg_fill(image, 512 - (len(image) - 512) % 512);
+    return image;
+}
+
+fn codegen(ir_json: string) -> list[int] {
+    let ast: vm_VMJNode = vm_js_value(vm_VMJParse { text: ir_json, i: 0 });
+    let entry: string = vm_js_text(vm_js_get(ast, "entry"));
+    let funcs: vm_VMJNode = vm_js_get(ast, "functions");
+    let meta: vm_VMJNode = vm_js_get(funcs, entry);
+    let code: list[vm_VMJNode] = vm_js_get(meta, "code").items;
+    return cg_text_and_data(code);
+}

@@ -67,7 +67,7 @@
       "patterns": [
         {
           "name": "keyword.control.rancage",
-          "match": "\\b(if|else|while|for|return|break|continue|try|catch|throw|import|lamun|lain|salila|pikeun|balik|eureun|tuluy|coba|tewak|balang|mawa)\\b"
+          "match": "\\b(if|else|while|for|return|break|continue|try|catch|throw|import|lamun|lain|salila|pikeun|balik|eureun|tuluy|coba|tewak|balang|impor)\\b"
         }
       ]
     },

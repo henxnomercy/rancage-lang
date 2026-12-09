@@ -43,7 +43,7 @@ LITERALS_EN = {"true": "TRUE", "false": "FALSE", "null": "NULL"}
 
 KEYWORDS_SU = {
     "modul": "MODULE",
-    "mawa": "IMPORT",
+    "impor": "IMPORT",
     "pungsi": "FN",
     "pasang": "LET",
     "tetep": "CONST",
@@ -55,7 +55,7 @@ KEYWORDS_SU = {
     "wangun": "RECORD",
     "coba": "TRY",
     "tewak": "CATCH",
-    "balang": "THROW",
+    "alung": "THROW",
     "eureun": "BREAK",
     "tuluy": "CONTINUE",
     "dina": "IN",
@@ -88,7 +88,7 @@ CANONICAL_KEYWORDS = {
 KEYWORDS = set(KEYWORDS_EN)
 RESERVED = KEYWORDS | set(LITERALS_EN)
 # In EN mode the lexer emits "import" as IDENT (since EN uses KEYWORDS dict only in parser).
-# In SU mode the lexer emits kind="IMPORT" for "mawa".
+# In SU mode the lexer emits kind="IMPORT" for "impor".
 # Either way, _canon() on the parser side maps kind IMPORT -> "import",
 # and check("import") also matches IDENT tokens whose value is "import".
 

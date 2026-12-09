@@ -115,6 +115,12 @@ def run_driver(path: Path, limits: tuple[int, int, int], timeout: float) -> int:
         "-m",
         "rancage",
         "run",
+        # Pin the reference VM. `cage run` now defaults to the native target,
+        # which would interpret the frozen compiler inside govm and turn a
+        # 4-minute gate into a 20-minute one for no extra coverage: the driver
+        # is candidate .rcg code either way.
+        "--target",
+        "vm",
         str(path),
         "--max-steps",
         str(steps),
@@ -158,7 +164,10 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ir", type=Path, help="plain JSON IR for S6")
     parser.add_argument("--lang", choices=("en", "su"), default="en")
     parser.add_argument("--out", type=Path, help="keep the generated driver at this path")
-    parser.add_argument("--timeout", type=float, default=300.0)
+    # The S5 self-compile is a compiler written in the language, run by the
+    # reference VM. 300s was tight on a loaded desktop; 600 leaves headroom and
+    # still fails a real hang.
+    parser.add_argument("--timeout", type=float, default=600.0)
     parser.add_argument("--limit-steps", type=int, default=DEFAULT_STEPS)
     parser.add_argument("--limit-depth", type=int, default=DEFAULT_DEPTH)
     parser.add_argument("--limit-units", type=int, default=DEFAULT_UNITS)

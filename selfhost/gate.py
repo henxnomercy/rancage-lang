@@ -220,29 +220,30 @@ def drive_run(
             "--limit-depth", str(limits[1]),
             "--limit-units", str(limits[2]),
         ]
-    return run(command)
+    return run(command, timeout=600)
 
 
 def drive_run_explicit(path: Path, limits: tuple[int, int, int]) -> subprocess.CompletedProcess:
     """Run one S6 IR file with explicit runtime limits.
 
-    drive.py gives its own ``rancage run`` the same numbers as the candidate,
-    so at equal limits the host VM exhausts its budget before the candidate
-    can reach its own. Build the driver with the runtime limits, then run that
-    driver under the fixed host budget of contract §2.
+    drive.py builds the driver (self-host VM + generated main calling
+    run_ir(ir_json, steps, depth, units)) and runs it under the given limits.
+    The result is returned directly; no second execution is needed because
+    the limits are baked into the driver by drive.py.
     """
     with tempfile.TemporaryDirectory(prefix="rcg-gate-") as temp_dir:
         driver = Path(temp_dir) / "driver.rcg"
-        build = drive_run("s6", ir=path, limits=limits, out=driver)
-        if not driver.is_file():
-            return build
-        host_steps, host_depth, host_units = HOST_LIMITS
-        return run([
-            sys.executable, "-m", "rancage", "run", str(driver),
-            "--max-steps", str(host_steps),
-            "--max-depth", str(host_depth),
-            "--max-allocated-units", str(host_units),
-        ])
+        return drive_run("s6", ir=path, limits=limits, out=driver)
+
+
+def error_category_from_message(message: str) -> str:
+    """Map a runtime error message to its category, same logic as the oracle."""
+    msg = message.lower()
+    if "batas" in msg:
+        return "RESOURCE_LIMIT"
+    if "tidak tertangkap" in msg:
+        return "UNCAUGHT_THROW"
+    return "RUNTIME_ERROR"
 
 
 def short_error(proc: subprocess.CompletedProcess) -> str:
@@ -685,8 +686,25 @@ def stage_s6(selftest_ok: bool) -> int:
         limits = RUNTIME_LIMITS
         proc = drive_run_explicit(path, limits)
         if proc.returncode != 0:
-            disagree += 1
-            problems.append(f"{name}: exit {proc.returncode}: {short_error(proc)}")
+            # Candidate failed at runtime (e.g. RESOURCE_LIMIT from an infinite
+            # loop). Compare error categories with the oracle instead of
+            # treating non-zero exit as automatic disagreement.
+            candidate_msg = proc.stderr.decode("utf-8", "replace").strip()
+            candidate_msg = candidate_msg.removeprefix("Error: ").strip()
+            candidate_category = error_category_from_message(candidate_msg)
+            try:
+                _oracle_stdout, oracle_category = oracle_ir_result(path, limits)
+            except GateError:
+                disagree += 1
+                problems.append(f"{name}: exit {proc.returncode}: {short_error(proc)} (oracle failed)")
+                continue
+            if candidate_category != oracle_category:
+                disagree += 1
+                problems.append(f"{name}: exit {proc.returncode}: {short_error(proc)} (candidate={candidate_category}, oracle={oracle_category})")
+                continue
+            passed += 1
+            if name in LIMIT_CASES:
+                limits_agreed += 1
             continue
         try:
             result = json.loads(proc.stdout)

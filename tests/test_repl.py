@@ -88,7 +88,7 @@ class ReplBannerAndPromptTests(unittest.TestCase):
 
     def test_prompt_switches_to_continuation_after_first_line(self):
         h = _Harness()
-        self.assertEqual(h.session.prompt, "\u276f ")
+        self.assertEqual(h.session.prompt, ">>> ")
         h.feed("let x: int = 1;")
         self.assertEqual(h.session.prompt, "... ")
 
@@ -97,9 +97,9 @@ class ReplCommandTests(unittest.TestCase):
     def test_help_output(self):
         h = _Harness()
         h.feed(COMMAND_HELP)
-        self.assertIn(":submit", h.out_text)
-        self.assertIn(":cancel", h.out_text)
-        self.assertIn(":exit", h.out_text)
+        self.assertIn("/submit", h.out_text)
+        self.assertIn("/cancel", h.out_text)
+        self.assertIn("/exit", h.out_text)
         self.assertIn(str(MAX_BUFFER_BYTES), h.out_text)
 
     def test_clean_exit(self):
@@ -151,16 +151,16 @@ class ReplCommandTests(unittest.TestCase):
 
     def test_command_requires_exact_whole_line(self):
         h = _Harness()
-        h.feed(":help ")
-        h.feed(" :help")
-        h.feed(":submit now")
-        self.assertEqual(h.session.buffer, ":help \n :help\n:submit now")
+        h.feed("/help ")
+        h.feed(" /help")
+        h.feed("/submit now")
+        self.assertEqual(h.session.buffer, "/help \n /help\n/submit now")
 
     def test_command_looking_strings_do_not_trigger_commands(self):
         h = _Harness()
-        h.feed('fn main() -> int { print(":exit"); return 0; }')
+        h.feed('fn main() -> int { print("/exit"); return 0; }')
         self.assertTrue(h.session.active)
-        self.assertIn(":exit", h.session.buffer)
+        self.assertIn("/exit", h.session.buffer)
         h.feed(COMMAND_SUBMIT)
         self.assertIn("Program selesai dengan kode 0.", h.out_text)
 

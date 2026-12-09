@@ -7,7 +7,7 @@ wangun Titik {
 
 pungsi itung(n: int) -> int {
     lamun (n < 0) {
-        balang "negatif";
+        alung "negatif";
     }
     balik n * 2;
 }

@@ -42,16 +42,6 @@ Thumbs.db
 # Local Windows standalone artifact
 /cage-windows-x64.exe
 
-# Local AI agent working context (not distributed)
-/.kilo/
-/.roo/
-/.roomodes
-/AGENTS.md
-/AI-HANDOFF.md
-/_orig/
-/plans/
-/experiments/
-
 # Agent scratch: probes, dumps, one-off fix scripts, raw logs
 /_out.txt
 /_examples_list.txt
@@ -69,3 +59,13 @@ tests/conformance/R[0-9]-*.md
 /tests/manifest.json
 tools/vscode-rancage/*.vsix
 /docs/conformance/V0-*.md
+
+# Local-only: private agent config, scratch, backups, outputs (never commit)
+/.roo/
+/.roomodes
+/_orig/
+/experiments/
+/quickjs/
+/out.txt
+/codegen_orig.rcg
+/cage-quickjs.bat

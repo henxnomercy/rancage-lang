@@ -1,7 +1,7 @@
 """Honest capability registry for the RANCAGE 0.1 roadmap."""
 TARGETS = [
     ("rancage-vm", "Reference bytecode VM", "implemented-experimental", "Runs RANCAGE-IR .rcb in the reference runtime"),
-    ("native", "Native machine code", "planned", "x86-64, ARM64, RISC-V; platform-specific toolchains required"),
+    ("native", "Self-host toolchain (cage.exe)", "implemented-experimental", "Default run target. Standalone: frozen self-host compiler plus Go VM, no Python at runtime"),
     ("wasm", "WebAssembly", "implemented-experimental", "Emits .wasm binary for numeric/bool/control-flow subset"),
     ("dotnet", ".NET", "planned", "Managed .NET integration"),
     ("jvm", "JVM", "planned", "Managed Java ecosystem integration"),

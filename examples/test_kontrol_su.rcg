@@ -1,6 +1,6 @@
 pungsi itung_aman(n: int) -> int {
     lamun (n == 3) {
-        balang 404;
+        alung 404;
     }
     balik n * 10;
 }

@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -32,6 +34,7 @@ from .manifest import (
 from .parser import parse_source
 from .resolver import RancageImportError, resolve_imports
 from .targets import TARGETS
+from .terminal import colorize
 from .typesys import RancageTypeError, check_types
 from .rcb import RCBError, write_rcb
 from .vm import (
@@ -41,6 +44,7 @@ from .vm import (
 from .wasm_backend import RancageWasmError, compile_ir_to_wasm
 
 WASM_RUNNER = Path(__file__).resolve().parents[2] / "tools" / "node-wasm" / "runner.mjs"
+GOVM = Path(__file__).resolve().parents[2] / "tools" / "go-vm" / "govm.exe"
 
 # The subcommands the CLI accepts. Used to tell "unknown command" apart from
 # "no command", so the usage block can be printed instead of an argparse error.
@@ -230,6 +234,65 @@ def _run_wasm(wasm_path: Path) -> int:
     return int(result.get("exitCode", 0))
 
 
+def _run_native(ir: dict[str, Any], limits: Limits) -> int:
+    """Run RANCAGE-IR via the bundled govm.exe native Go VM.
+
+    Writes the IR to a temp JSON file, invokes govm.exe with the given limits,
+    prints the program stdout, and returns the process exit code.
+    """
+    if not GOVM.is_file():
+        print(f"Error: native runtime tidak ditemukan: {GOVM}", file=sys.stderr)
+        return 1
+    tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False, encoding="utf-8")
+    try:
+        json.dump(ir, tmp, ensure_ascii=True, separators=(",", ":"))
+        tmp.flush()
+        tmp_path = tmp.name
+    finally:
+        tmp.close()
+    try:
+        proc = subprocess.run(
+            [
+                str(GOVM), tmp_path,
+                "--max-steps", str(limits.max_steps),
+                "--max-depth", str(limits.max_depth),
+                "--max-allocated-units", str(limits.max_allocated_units),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"Error: tidak bisa menjalankan native runtime: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+    try:
+        result = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        print(f"Error: output native runtime tidak valid JSON: {exc}", file=sys.stderr)
+        if proc.stderr:
+            print(proc.stderr, file=sys.stderr)
+        return 1
+
+    text = result.get("stdout", "")
+    sys.stdout.write(text)
+    # govm joins printed lines with LF and keeps a trailing LF, exactly like the
+    # reference VM. Only add one when a line arrived without it, so the native
+    # path does not print a blank line after every program.
+    if text and not text.endswith("\n"):
+        sys.stdout.write("\n")
+
+    if result.get("status") != "pass" or result.get("errorCategory") != "OK":
+        msg = result.get("errorMessage") or result.get("errorCategory") or "error"
+        print(f"Error: {msg}", file=sys.stderr)
+        return 1
+    return int(result.get("exitCode", 0))
+
+
 def usage_text() -> str:
     """Return the top-level usage block.
 
@@ -347,9 +410,15 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--target",
         dest="run_target",
-        choices=("vm", "wasm"),
-        default="vm",
-        help="Target runtime (default: vm)",
+        choices=("vm", "wasm", "native"),
+        default=None,
+        help="Target runtime (default: native)",
+    )
+    run.add_argument(
+        "--version",
+        action="version",
+        version=f"RANCAGE {__version__}",
+        help="tampilkan versi",
     )
 
     pack = sub.add_parser("pack", help="Kemas project rancage.toml ke kapsul .cage (RCGCAGE2)")
@@ -401,9 +470,9 @@ def _handle_check(args) -> int:
     try:
         compile_source(resolved.entry, lang=resolved.lang)
     except (RancageSyntaxError, RancageTypeError, RancageImportError, OSError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
         return 1
-    print(f"OK: {resolved.entry} valid (RANCAGE {__version__})")
+    print(colorize(f"OK: {resolved.entry} valid (RANCAGE {__version__})", "success"))
     return 0
 
 
@@ -417,7 +486,7 @@ def _handle_dump(args, want_ir: bool) -> int:
         program = load_program(resolved.entry, lang=resolved.lang)
         text = dump_ir(compile_program(program)) if want_ir else dump_ast(program)
     except (RancageSyntaxError, RancageTypeError, RancageImportError, OSError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
         return 1
     data = text.encode("utf-8")
     buffer = getattr(sys.stdout, "buffer", None)
@@ -443,7 +512,7 @@ def _handle_build(args) -> int:
     try:
         ir = _compile_entry_ir(resolved)
     except (RancageSyntaxError, RancageTypeError, RancageImportError, OSError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
         return 1
 
     resolved.out_dir.mkdir(parents=True, exist_ok=True)
@@ -455,7 +524,7 @@ def _handle_build(args) -> int:
         try:
             write_rcb(output, ir)
         except RCBError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
         emitted.append(output)
 
@@ -463,14 +532,14 @@ def _handle_build(args) -> int:
         try:
             wasm_bytes = compile_ir_to_wasm(ir)
         except RancageWasmError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
         output = args.output or resolved.out_dir / f"{stem}.wasm"
         output.write_bytes(wasm_bytes)
         emitted.append(output)
 
     for output in emitted:
-        print(f"Built: {output}")
+        print(colorize(f"Built: {output}", "success"))
     return 0
 
 
@@ -492,16 +561,42 @@ def _parse_limit_flags(args) -> dict[str, int] | None:
         try:
             overrides[name] = parse_limit_text(raw, flag, name)
         except LimitError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return None
     return overrides
+
+
+def _resolve_run_target(args) -> str:
+    """Return the runtime to use, defaulting to native.
+
+    Native is the default because it needs no Python once the IR exists. A
+    source checkout without a built govm.exe still works: say so once on stderr
+    and fall back to the reference VM rather than failing every run.
+    """
+    target = getattr(args, "run_target", None)
+    if target is not None:
+        # An explicit --target native must fail loudly when the runtime is
+        # missing; only the implied default falls back.
+        return target
+    if GOVM.is_file():
+        return "native"
+    print(
+        colorize(
+            f"Peringatan: runtime native tidak ditemukan ({GOVM}); "
+            "memakai VM referensi",
+            "warning",
+        ),
+        file=sys.stderr,
+    )
+    return "vm"
 
 
 def _handle_run(args) -> int:
     overrides = _parse_limit_flags(args)
     if overrides is None:
         return 2
-    if getattr(args, "run_target", "vm") == "wasm" and overrides:
+    run_target = _resolve_run_target(args)
+    if run_target == "wasm" and overrides:
         print(
             "Error: --target wasm tidak mendukung opsi batas "
             "(--max-steps/--max-depth/--max-allocated-units); jalankan di VM",
@@ -518,11 +613,11 @@ def _handle_run(args) -> int:
     try:
         limits = resolve_limits(resolved.limits, overrides)
     except LimitError as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
         return 2
 
     # Check for manifest [limits] when --target wasm is used
-    if getattr(args, "run_target", "vm") == "wasm":
+    if run_target == "wasm":
         if resolved.has_manifest_limits:
             print(
                 "Error: --target wasm tidak mendukung batas manifest [limits]; pakai target VM atau hapus [limits]",
@@ -533,8 +628,11 @@ def _handle_run(args) -> int:
             # Only sandbox [sandbox] limits exist - warn that sandbox limits
             # are not enforced by the wasm backend; use target VM for limit enforcement.
             print(
-                "Peringatan: batas [sandbox] TIDAK ditegakkan oleh wasm backend; "
-                "gunakan target VM untuk penegakan batas",
+                colorize(
+                    "Peringatan: batas [sandbox] TIDAK ditegakkan oleh wasm backend; "
+                    "gunakan target VM untuk penegakan batas",
+                    "warning",
+                ),
                 file=sys.stderr,
             )
 
@@ -548,7 +646,7 @@ def _handle_run(args) -> int:
             base = resolved.limits if resolved.has_manifest else None
             return run_capsule(program_path, limits=base, overrides=overrides)
         except CapsuleError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
 
     suffix = program_path.suffix.lower()
@@ -556,13 +654,15 @@ def _handle_run(args) -> int:
         try:
             ir = compile_source(program_path, lang=resolved.lang)
         except (RancageSyntaxError, RancageTypeError, RancageImportError, OSError, ValueError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
-        if getattr(args, "run_target", "vm") == "wasm":
+        if run_target == "native":
+            return _run_native(ir, limits)
+        if run_target == "wasm":
             try:
                 wasm_bytes = compile_ir_to_wasm(ir)
             except RancageWasmError as exc:
-                print(f"Error: {exc}", file=sys.stderr)
+                print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
                 return 1
             wasm_path = program_path.with_suffix(".wasm")
             wasm_path.write_bytes(wasm_bytes)
@@ -571,10 +671,14 @@ def _handle_run(args) -> int:
         return vm.run()
     if suffix == ".rcb":
         try:
-            vm = VirtualMachine.from_file(program_path, **limits.as_kwargs())
-        except (OSError, ValueError, RancageRuntimeError) as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            vm = VirtualMachine.from_file(program_path)
+        except (OSError, ValueError, RancageRuntimeError, RCBError) as exc:
+            print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 1
+        ir = vm.program
+        if run_target == "native":
+            return _run_native(ir, limits)
+        vm = VirtualMachine(ir, **limits.as_kwargs())
         return vm.run()
     print("Error: input harus berekstensi .cage, .rcg, .rcb, atau .cage kapsul", file=sys.stderr)
     return 2
@@ -592,9 +696,9 @@ def _handle_pack(args) -> int:
     try:
         out_path = pack_capsule(manifest_path, args.output)
     except (ManifestError, CapsuleError, OSError, ValueError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
         return 1
-    print(f"Packed: {out_path}")
+    print(colorize(f"Packed: {out_path}", "success"))
     return 0
 
 
@@ -620,7 +724,7 @@ def _handle_init(args) -> int:
                 'module main;\n\nfn main() -> int {\n  print("Hello from RANCAGE");\n  return 0;\n}\n',
                 encoding="utf-8",
             )
-    print(f"Initialized: {directory}")
+    print(colorize(f"Initialized: {directory}", "success"))
     return 0
 
 
@@ -634,7 +738,7 @@ def _handle_repl(args) -> int:
         try:
             max_steps = parse_limit_text(raw, "--max-steps")
         except LimitError as exc:
-            print(f"Error: {exc}", file=sys.stderr)
+            print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
             return 2
 
     return run_repl(max_steps=max_steps, lang=_resolve_lang(args))
@@ -647,13 +751,24 @@ def _handle_targets() -> int:
     return 0
 
 
+def _is_interactive() -> bool:
+    """Return True when stdout/stderr is a TTY (real console, not piped)."""
+    try:
+        return sys.stdout.isatty() and sys.stderr.isatty()
+    except Exception:
+        return False
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
 
-    # `cage` with no arguments prints the usage block to stderr and exits 2, so
-    # scripts keep detecting misuse. `cage -h`/`cage --help` prints the same
-    # block to stdout and exits 0.
+    # `cage` with no arguments in interactive mode opens the REPL;
+    # with no argv outside interactive mode prints usage to stderr (scripts keep detecting misuse).
+    # `cage -h`/`cage --help` prints the same block to stdout and exits 0.
     if not argv:
+        if _is_interactive():
+            from .repl import run_repl
+            return run_repl()
         sys.stderr.write(usage_text())
         return 2
     if argv[0] in ("-h", "--help"):
@@ -704,6 +819,6 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{target}:{exc.span.line}:{exc.span.column}: TypeError: {exc.message}", file=sys.stderr)
         return 1
     except (RancageRuntimeError, OSError, ValueError, RancageImportError, ManifestError, CapsuleError) as exc:
-        print(f"Error: {exc}", file=sys.stderr)
+        print(colorize(f"Error: {exc}", "error", sys.stderr), file=sys.stderr)
         return 1
     return 0

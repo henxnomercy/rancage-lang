@@ -1,0 +1,8 @@
+# Build output
+govm.exe
+cage.exe
+
+# Frozen compiler IR copied in from selfhost/compiler-ir.json at build time.
+# The committed source of truth is selfhost/compiler-ir.json; this copy exists
+# only because go:embed cannot reach outside its own directory.
+compiler-ir.json

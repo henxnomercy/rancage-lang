@@ -5,7 +5,8 @@
   "private": true,
   "description": "Node.js WebAssembly Runner V0 Conformance Adapter for RANCAGE",
   "scripts": {
-    "test": "node --test test_node_wasm.mjs"
+    "test": "node --test test_node_wasm.mjs",
+    "test:corpus": "node ir_corpus.mjs"
   },
   "engines": {
     "node": ">=22.0.0"

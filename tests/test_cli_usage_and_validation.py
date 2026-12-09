@@ -89,10 +89,10 @@ class UsageBlockTests(unittest.TestCase):
 
 
 class ReplPromptTests(unittest.TestCase):
-    def test_primary_prompt_is_u276f(self):
-        self.assertEqual(PROMPT_PRIMARY, "\u276f ")
-        self.assertEqual(len(PROMPT_PRIMARY), 2)
-        self.assertEqual(PROMPT_PRIMARY.encode("utf-8"), b"\xe2\x9d\xaf ")
+    def test_primary_prompt_is_ascii_arrow(self):
+        self.assertEqual(PROMPT_PRIMARY, ">>> ")
+        self.assertEqual(len(PROMPT_PRIMARY), 4)
+        PROMPT_PRIMARY.encode("ascii")
 
     def test_continuation_prompt_is_unchanged(self):
         self.assertEqual(PROMPT_CONTINUE, "... ")
@@ -120,13 +120,13 @@ class _AsciiOnlyStream(io.StringIO):
 
 
 class _RejectingStream:
-    """A stream whose write() raises UnicodeEncodeError for the U+276F prompt."""
+    """A stream whose write() raises UnicodeEncodeError for the primary prompt."""
 
     def __init__(self):
         self.written = []
 
     def write(self, text):
-        if "\u276f" in text:
+        if text.startswith(">>>"):
             raise UnicodeEncodeError("ascii", text, 0, 1, "not encodable")
         self.written.append(text)
         return len(text)
@@ -149,7 +149,7 @@ class ReplPromptFallbackTests(unittest.TestCase):
         status = run_repl(stdin=_Stdin(), stdout=stdout, stderr=stderr)
         self.assertEqual(status, 0)
         self.assertIn(PROMPT_FALLBACK, stdout.written)
-        self.assertFalse(any("\u276f" in chunk for chunk in stdout.written))
+        self.assertFalse(any(chunk.startswith(">>>") for chunk in stdout.written))
 
     def test_ascii_console_gets_the_primary_prompt(self):
         from rancage.repl import run_repl
