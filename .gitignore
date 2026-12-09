@@ -59,3 +59,13 @@ tests/conformance/R[0-9]-*.md
 /tests/manifest.json
 tools/vscode-rancage/*.vsix
 /docs/conformance/V0-*.md
+
+# Local-only: private agent config, scratch, backups, outputs (never commit)
+/.roo/
+/.roomodes
+/_orig/
+/experiments/
+/quickjs/
+/out.txt
+/codegen_orig.rcg
+/cage-quickjs.bat
