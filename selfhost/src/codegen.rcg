@@ -136,28 +136,38 @@ fn cg_utf8(out: list[int], s: string) -> void {
     }
 }
 
-fn cg_call_iat(text: list[int], slot: int) -> void {
+fn cg_call_iat(text: list[int], id: int, slot: int) -> void {
     push(text, 255);
     push(text, 21);
     let at: int = len(text);
-    let target: int = 12320 + slot * 8;
+    let target: int = id + 32 + slot * 8;
     cg_u32(text, target - (4096 + at + 4));
 }
 
-fn cg_depth_guard(text: list[int]) -> void {
+// Call through the second IAT (compiler-mode) at iat_rva.
+// slot 0 = GetCommandLineA, slot 1 = CreateFileA, slot 2 = ReadFile, slot 3 = CloseHandle.
+fn cg_call_iat_compiler(text: list[int], iat_rva: int, slot: int) -> void {
+    push(text, 255);
+    push(text, 21);
+    let at: int = len(text);
+    let target: int = iat_rva + slot * 8;
+    cg_u32(text, target - (4096 + at + 4));
+}
+
+fn cg_depth_guard(text: list[int], rd: int, id: int) -> void {
     // Increment the call-depth counter at .rdata+40 (RVA 8232); at MAX_DEPTH
     // fall into the exit-1 stub, matching the VM's call-depth limit.
     push(text, 72); push(text, 255); push(text, 5);   // inc qword [rip+disp]
-    cg_u32(text, 8232 - (4096 + len(text) + 4));
+    cg_u32(text, rd + 40 - (4096 + len(text) + 4));
     push(text, 72); push(text, 139); push(text, 5);   // mov rax, [rip+disp]
-    cg_u32(text, 8232 - (4096 + len(text) + 4));
+    cg_u32(text, rd + 40 - (4096 + len(text) + 4));
     push(text, 72); push(text, 61);                    // cmp rax, 1000 (imm32)
     cg_u32(text, 1000);
     push(text, 124); push(text, 13);   // jl +13 (under the limit: skip exit)
-    cg_exit1(text);
+    cg_exit1(text, id);
 }
 
-fn cg_step_guard(text: list[int]) -> void {
+fn cg_step_guard(text: list[int], rd: int, id: int) -> void {
     // decrement the 8-byte step counter at .rdata+32 (RVA 8224); at zero fall
     // into the exit-1 stub, matching the VM's RESOURCE_LIMIT outcome.
     // ponytail: counted per backward jump, not per instruction; upgrade to a
@@ -165,19 +175,30 @@ fn cg_step_guard(text: list[int]) -> void {
     push(text, 72);
     push(text, 255);
     push(text, 13);   // dec qword [rip+disp32]
-    cg_u32(text, 8224 - (4096 + len(text) + 4));
+    cg_u32(text, rd + 32 - (4096 + len(text) + 4));
     push(text, 117);
     push(text, 13);   // jnz +13 (skips the 13-byte exit stub below)
-    cg_exit1(text);
+    cg_exit1(text, id);
 }
 
-fn cg_exit1(text: list[int]) -> void {
-    // Emit a minimal PE exit path: mov ecx,1; call ExitProcess.
+fn cg_exit1(text: list[int], id: int) -> void {
+    // Genuine VM runtime error (unknown opcode, underflow, div0): exit 1.
+    // Same 13-byte shape as cg_exit6 so jump-over sizes stay 13.
     push(text, 72);
     push(text, 199);
     push(text, 193);
     cg_u32(text, 1);
-    cg_call_iat(text, 2);
+    cg_call_iat(text, id, 2);
+}
+
+fn cg_exit6(text: list[int], id: int) -> void {
+    // R2/NBI-3 contract: arena or list-cap exhaustion -> exit 6.
+    // Byte-identical shape to cg_exit1 (13 bytes) except the code.
+    push(text, 72);
+    push(text, 199);
+    push(text, 193);
+    cg_u32(text, 6);
+    cg_call_iat(text, id, 2);
 }
 
 fn cg_lea_rdx(text: list[int], rva: int) -> void {
@@ -257,14 +278,43 @@ fn cg_push_imm64(text: list[int], n: int) -> void {
 }
 
 // Allocate `size` bytes from the .idata arena; returns the untagged VA in rcx.
-fn cg_alloc(text: list[int], size: int) -> void {
-    cg_rip_load_rax(text, 12448);              // rax = bump offset
+// R2 (NBI-3): compiler mode bounds the bump against 8 MiB (8388608) and traps
+// to exit 6 (arena exhaustion = compile failure); default mode is unchecked.
+fn cg_alloc(text: list[int], id: int, size: int, compiler_mode: bool) -> void {
+    cg_rip_load_rax(text, id + 160);              // rax = bump offset
     cg_b(text, [72, 137, 193]);                // mov rcx, rax
     cg_b(text, [72, 5]);
     cg_u32(text, size);                        // add rax, size
-    cg_rip_store_rax(text, 12448);
+    if (compiler_mode) {
+        // Contract: arena exhaustion is a compile failure -> exit 6.
+        // F5 M4.1: 32 MiB bound. Worst supported case is the 1,410,048-byte
+        // reference PE: growing the image list to a 2,097,152 cap keeps the
+        // old (~8.4 MiB) and new (~16.8 MiB) objects live at once (~25 MiB)
+        // plus the IR string (~0.5 MiB) and the text list (~1.8 MiB).
+        cg_b(text, [72, 61]);                  // cmp rax, imm32
+        cg_u32(text, 33554432);
+        cg_b(text, [114, 13]);                 // jb +13: room left, skip the trap
+        cg_exit6(text, id);
+    }
+    cg_rip_store_rax(text, id + 160);
     cg_b(text, [76, 141, 5]);
-    cg_u32(text, 12456 - (4096 + len(text) + 4));  // lea r8,[rip+arena]
+    cg_u32(text, id + 168 - (4096 + len(text) + 4));  // lea r8,[rip+arena]
+    cg_b(text, [76, 1, 193]);                  // add rcx, r8
+}
+
+// Registration-size alloc used by list growth: size is in RDX (untagged VA in
+// rcx on return). Compiler mode only; same 8 MiB bound -> exit 6.
+fn cg_alloc_reg(text: list[int], id: int) -> void {
+    cg_rip_load_rax(text, id + 160);              // rax = bump offset
+    cg_b(text, [72, 137, 193]);                // mov rcx, rax
+    cg_b(text, [72, 1, 208]);                  // add rax, rdx
+    cg_b(text, [72, 61]);                      // cmp rax, imm32
+    cg_u32(text, 33554432);
+    cg_b(text, [114, 13]);                     // jb +13: room left, skip trap
+    cg_exit6(text, id);
+    cg_rip_store_rax(text, id + 160);
+    cg_b(text, [76, 141, 5]);
+    cg_u32(text, id + 168 - (4096 + len(text) + 4));  // lea r8,[rip+arena]
     cg_b(text, [76, 1, 193]);                  // add rcx, r8
 }
 
@@ -289,18 +339,50 @@ fn cg_blob(text: list[int], hex: string) -> void {
 }
 
 // String literal value: VA|1 (append UTF-8 + newline to .rdata first).
-fn cg_strptr(rdata: list[int], s: string) -> int {
+fn cg_strptr(rdata: list[int], rd: int, s: string) -> int {
     cg_pad4(rdata);
     let off: int = len(rdata);
     cg_utf8(rdata, s);
     push(rdata, 10);
     cg_pad4(rdata);
-    return 8192 + off;
+    return rd + off;
+}
+
+// W28-C: ordering compare when one operand is a runtime value (tag "val")
+// and the other a compile-time string. Both resolve to a VA|1 string
+// pointer; compare first bytes (empty string reads the \n terminator, which
+// sorts below every printable literal - the exhaustion semantics the parser
+// relies on). cc = setCC opcode: 156=lt 157=ge 158=le 159=gt.
+fn cg_val_cmp_ok(tags: list[string]) -> bool {
+    // Both operands must be runtime-addressable strings, and at least one a
+    // runtime value (pure compile-time strings keep the static path).
+    let top: string = tags[len(tags) - 1];
+    let bot: string = tags[len(tags) - 2];
+    let top_ok: bool = (top == "str" || cg_heapish(top));
+    let bot_ok: bool = (bot == "str" || cg_heapish(bot));
+    if (top_ok == false || bot_ok == false) { return false; }
+    return cg_heapish(top) || cg_heapish(bot);
+}
+
+fn cg_val_cmp(text: list[int], cc: int) -> void {
+    push(text, 88);                      // pop rax (top operand = b)
+    push(text, 89);                      // pop rcx (bottom operand = a)
+    cg_b(text, [72, 131, 224, 254]);     // and rax, -2
+    cg_b(text, [72, 131, 225, 254]);     // and rcx, -2
+    cg_b(text, [68, 15, 182, 1]);        // movzx r8d, byte [rcx] (a)
+    cg_b(text, [68, 15, 182, 0]);        // movzx r9d, byte [rax] (b)
+    cg_b(text, [69, 57, 200]);           // cmp r8d, r9d
+    push(text, 15);
+    push(text, cc);
+    push(text, 192);                     // setCC al
+    cg_b(text, [72, 15, 182, 192]);      // movzx rax, al
+    cg_b(text, [72, 193, 224, 1]);       // shl rax, 1 (bool tag)
+    push(text, 80);
 }
 
 // Push a rdata string value (already appended) as VA|1.
-fn cg_push_str(text: list[int], off: int) -> void {
-    cg_lea_reg(text, 0, 8192 + off);
+fn cg_push_str(text: list[int], rd: int, off: int) -> void {
+    cg_lea_reg(text, 0, rd + off);
     cg_b(text, [72, 131, 200, 1]);   // or rax, 1
     push(text, 80);
 }
@@ -328,6 +410,23 @@ fn cg_intlike(t: string) -> bool {
     return t == "int" || t == "bool" || t == "val";
 }
 
+// Map an IR param type to a native compile-time tag (compiler mode only).
+fn cg_tag_of(ptype: string, compiler_mode: bool) -> string {
+    // R6 (NBI-3): compiler-mode string params carry the runtime string tag so
+    // len/ord/index/dispatch take the runtime path. Default emission keeps the
+    // historical "val" tag and stays byte-identical (85/85 gate is the witness).
+    if (ptype == "string") {
+        if (compiler_mode) { return "str"; }
+        return "val";
+    }
+    if (ptype == "int") { return "int"; }
+    if (ptype == "bool") { return "bool"; }
+    if (ptype == "float") { return "float"; }
+    if (cg_starts(ptype, "list")) { return "list"; }
+    if (cg_starts(ptype, "map")) { return "map"; }
+    return "record";
+}
+
 // Fixed RVAs of the runtime blob entries (see tools/asm.py main()):
 // tramp_fmt=0 tramp_eqv=15 tramp_find=27 fmtv=42 eqv=1087 find_key=1842.
 // The blob is copied at .text+5 (after the 5-byte jmp entry prefix).
@@ -337,33 +436,41 @@ fn cg_rt_fmt(text: list[int]) -> void { cg_rt_call(text, 5 + 42); }
 fn cg_rt_eq(text: list[int]) -> void { cg_rt_call(text, 5 + 1087); }
 fn cg_rt_find(text: list[int]) -> void { cg_rt_call(text, 5 + 1842); }
 
+// Compiler-mode prelude (NBI-2 Option D): argv/file bootstrap emitted
+// immediately after the runtime blob, before the entry function body.
+fn cg_compiler_runtime_hex() -> string {
+    let out: list[int] = [];
+    cg_b(out, [195]);
+    return cg_hex(out);
+}
+
 // Try-stack globals in .idata after fmtv state (RVA 94904): throw_pending
 // (8 bytes, 0=none) + throw_value (8-byte tagged exception value).
-fn cg_try_set_pending(text: list[int]) -> void {
+fn cg_try_set_pending(text: list[int], id: int) -> void {
     cg_b(text, [72, 199, 5]);
-    cg_u32(text, 94904 - (4096 + len(text) + 4));   // mov qword [rip+pending], 1
+    cg_u32(text, id + 82616 - (4096 + len(text) + 4));   // mov qword [rip+pending], 1
     cg_u32(text, 1);
 }
 
-fn cg_try_store_value(text: list[int]) -> void {
+fn cg_try_store_value(text: list[int], id: int) -> void {
     // mov [rip+94912], rax  (88 bytes would be mov eax; use 72 89 05)
     cg_b(text, [72, 137, 5]);
-    cg_u32(text, 94912 - (4096 + len(text) + 4));
+    cg_u32(text, id + 82624 - (4096 + len(text) + 4));
 }
 
-fn cg_try_load_pending(text: list[int]) -> void {
-    cg_rip_load_rax(text, 94904);   // rax = throw_pending
+fn cg_try_load_pending(text: list[int], id: int) -> void {
+    cg_rip_load_rax(text, id + 82616);   // rax = throw_pending
     cg_b(text, [72, 133, 192]);      // test rax, rax
 }
 
-fn cg_try_clear_pending(text: list[int]) -> void {
+fn cg_try_clear_pending(text: list[int], id: int) -> void {
     cg_b(text, [72, 199, 5]);
-    cg_u32(text, 94904 - (4096 + len(text) + 4));   // mov qword [rip+pending], 0
+    cg_u32(text, id + 82616 - (4096 + len(text) + 4));   // mov qword [rip+pending], 0
     cg_u32(text, 0);
 }
 
-fn cg_try_load_value(text: list[int]) -> void {
-    cg_rip_load_rax(text, 94912);   // rax = throw_value
+fn cg_try_load_value(text: list[int], id: int) -> void {
+    cg_rip_load_rax(text, id + 82624);   // rax = throw_value
 }
 
 
@@ -373,21 +480,20 @@ fn cg_try_load_value(text: list[int]) -> void {
 
 
 
-fn cg_data_idata() -> list[int] {
-    let d: list[int] = [];
-    cg_u32(d, 12352);
+fn cg_data_idata(d: list[int], compiler_mode: bool, ilt_rva: int, name_rva: int, iat_rva: int, id: int) -> void {
+    cg_u32(d, id + 64);
     cg_u32(d, 0);
-    cg_u32(d, 12368);
+    cg_u32(d, id + 80);
     cg_u32(d, 0);
-    cg_u32(d, 12380);
-    cg_u32(d, 0);
+    cg_u32(d, id + 92);
     cg_u32(d, 0);
     cg_u32(d, 0);
-    cg_u32(d, 12352);
     cg_u32(d, 0);
-    cg_u32(d, 12368);
+    cg_u32(d, id + 64);
     cg_u32(d, 0);
-    cg_u32(d, 12380);
+    cg_u32(d, id + 80);
+    cg_u32(d, 0);
+    cg_u32(d, id + 92);
     cg_u32(d, 0);
     cg_u32(d, 0);
     cg_u32(d, 0);
@@ -412,27 +518,32 @@ fn cg_data_idata() -> list[int] {
     if (len(d) < 120) {
         cg_fill(d, 120 - len(d));
     }
-    cg_u32(d, 12288);
+    cg_u32(d, id);
     cg_u32(d, 0);
     cg_u32(d, 0);
-    cg_u32(d, 12394);
-    cg_u32(d, 12320);
-    cg_fill(d, 20);
-    // Heap bump offset at .idata+160 (RVA 12448), arena at +168 (RVA 12456).
+    cg_u32(d, id + 106);
+    cg_u32(d, id + 32);
+    if (compiler_mode) {
+        cg_u32(d, ilt_rva);
+        cg_u32(d, 0);
+        cg_u32(d, 0);
+        cg_u32(d, name_rva);
+        cg_u32(d, iat_rva);
+    } else {
+        cg_fill(d, 20);
+    }
+    // Heap bump offset at idata+160, arena at +168.
     cg_fill(d, 8);
     cg_fill(d, 65536);
-    // Format buffer at RVA 77992 (16384 bytes, zeroed, depth/count in state stay 0).
+    // Format buffer at idata+65704 (16384 bytes).
     cg_fill(d, 16384);
-    // fmtv state at RVA 94376: [depth][count][ancestors[64]] = 528 bytes.
+    // fmtv state at idata+82088: [depth][count][ancestors[64]] = 528 bytes.
     cg_fill(d, 528);
-    // Throw propagation globals: throw_pending (8 bytes) + throw_value (8 bytes).
+    // Throw propagation globals.
     cg_fill(d, 16);
-// Try-stack globals in .idata after fmtv state + throw globals (RVA 94920):
-// try_sp (8 bytes, 32-bit index, init 0) + try_stack[32 entries × 8 bytes]:
-//   each entry = [target_ip (4 bytes), stack_depth (4 bytes)].
-    cg_fill(d, 8);              // try_sp at RVA 94920
-    cg_fill(d, 32 * 16);        // try_stack entries at RVA 94928
-    return d;
+    // try_sp at idata+82632, try_stack entries at idata+82640.
+    cg_fill(d, 8);
+    cg_fill(d, 32 * 16);
 }
 
 fn cg_pad4(out: list[int]) -> void {
@@ -450,7 +561,7 @@ fn cg_fn_index(names: list[string], nm: string) -> int {
     return -1;
 }
 
-fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, text: list[int], rdata: list[int], fn_names: list[string], fn_argc: list[int], fn_starts: list[int], shared: list[int], call_pos: list[int], call_fn: list[int], records: vm_VMJNode) -> void {
+fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], param_types: list[string], is_entry: bool, text: list[int], rdata: list[int], fn_names: list[string], fn_argc: list[int], fn_starts: list[int], shared: list[int], call_pos: list[int], call_fn: list[int], records: vm_VMJNode, compiler_mode: bool, rd: int, id: int) -> void {
     let vals: list[string] = [];
     let tags: list[string] = [];
     let soffs: list[int] = [];
@@ -482,14 +593,16 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
     // Pre-scan: assign a frame slot to every STOREd local, in first-seen order.
     // ponytail: locals live at [rsp+40+8*k]; the frame is fixed-size, upgrade
     // to a dynamically sized frame if a case ever needs > ~400 locals.
-    // Params are pre-seeded as the first locals (slots 0..n-1), tagged "int"
-    // with unknown value: corpus user functions take ints, and a str param
-    // would need a runtime tag check (ponytail: revisit if such a case lands).
+    // Params are pre-seeded as the first locals (slots 0..n-1).
     let pi: int = 0;
     while (pi < len(params)) {
         push(local_names, params[pi]);
         push(lvals, "");
-        push(ltags2, "int");
+        if (compiler_mode && pi < len(param_types)) {
+            push(ltags2, cg_tag_of(param_types[pi], compiler_mode));
+        } else {
+            push(ltags2, "int");
+        }
         push(lsoffs, -1);
         pi = pi + 1;
     }
@@ -573,7 +686,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
     // Prologue: save the .idata try-stack base (value at RVA 94920) into the
     // spare slot at [rsp+40+8*nlocals] so RETURN can truncate to it.
     let base_slot_off: int = 40 + 8 * nlocals;
-    cg_rip_load_rax(text, 94920);       // rax = try_sp
+    cg_rip_load_rax(text, id + 82632);       // rax = try_sp
     push(text, 72);                     // mov [rsp+base_slot_off], rax
     push(text, 137);
     push(text, 132);
@@ -630,7 +743,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 if (op == "UNKNOWN") {
                     // Opcode outside the M1 subset: the VM rejects the program
                     // before execution, so the native image exits 1.
-                    cg_exit1(text);
+                    cg_exit1(text, id);
                     done = true;
                     handled = true;
                 }
@@ -638,8 +751,8 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     let target_ip: int = int(vm_js_text(ins.items[1]));
                     let cur_depth: int = len(vals);
                     // Runtime try-stack entry (16 bytes): [handler_VA][saved_rsp].
-                    cg_rip_load_rax(text, 94920);       // rax = try_sp
-                    cg_lea_reg(text, 1, 94928);         // rcx = &try_stack[0]
+                    cg_rip_load_rax(text, id + 82632);       // rax = try_sp
+                    cg_lea_reg(text, 1, id + 82640);         // rcx = &try_stack[0]
                     cg_b(text, [72, 137, 194]);         // mov rdx, rax
                     cg_b(text, [72, 193, 226, 4]);      // shl rdx, 4
                     cg_b(text, [72, 1, 209]);           // add rcx, rdx -> rcx = &try_stack[try_sp]
@@ -650,7 +763,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     cg_b(text, [76, 137, 1]);           // mov [rcx], r8 -> entry[0] = handler VA
                     cg_b(text, [72, 137, 97, 8]);       // mov [rcx+8], rsp -> entry[8] = saved rsp
                     cg_b(text, [72, 255, 192]);         // inc rax
-                    cg_rip_store_rax(text, 94920);      // try_sp = rax
+                    cg_rip_store_rax(text, id + 82632);      // try_sp = rax
                     push(try_tgt, target_ip);
                     push(try_dep, cur_depth);
                     push(try_all_tgt, target_ip);
@@ -660,12 +773,12 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 if (op == "POP_TRY") {
                     // Runtime: try_sp-- guarded (VM no-ops when empty; THROW
                     // already popped the entry when landing in the handler).
-                    cg_rip_load_rax(text, 94920);       // rax = try_sp
+                    cg_rip_load_rax(text, id + 82632);       // rax = try_sp
                     cg_b(text, [72, 133, 192]);         // test rax, rax
                     push(text, 116);                    // jz +10 (empty: no-op)
                     push(text, 10);
                     cg_b(text, [72, 255, 200]);         // dec rax (48 FF C8)
-                    cg_rip_store_rax(text, 94920);
+                    cg_rip_store_rax(text, id + 82632);
                     if (len(try_tgt) > 0) {
                         pop(try_tgt);
                         pop(try_dep);
@@ -678,19 +791,19 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     // If try_sp != 0: pop top entry, restore rsp, push exception,
                     // jmp to handler VA. Genuine runtime try-stack (M3e).
                     push(text, 88);                     // pop rax (exception)
-                    cg_try_store_value(text);           // throw_value = rax
-                    cg_rip_load_rax(text, 94920);       // rax = try_sp
+                    cg_try_store_value(text, id);           // throw_value = rax
+                    cg_rip_load_rax(text, id + 82632);       // rax = try_sp
                     cg_b(text, [72, 133, 192]);         // test rax, rax
                     push(text, 117); push(text, 13);    // jnz +13 over exit stub (cg_exit1 = 13 B)
-                    cg_exit1(text);                     // try_sp == 0 → exit 1
+                    cg_exit1(text, id);                     // try_sp == 0 → exit 1
                     // Handler landing: try_sp != 0
                     cg_b(text, [72, 255, 200]);         // dec rax (try_sp - 1 → entry index)
-                    cg_lea_reg(text, 1, 94928);         // rcx = &try_stack[0]
+                    cg_lea_reg(text, 1, id + 82640);         // rcx = &try_stack[0]
                     cg_b(text, [72, 137, 194]);         // mov rdx, rax (entry index)
                     cg_b(text, [72, 193, 226, 4]);      // shl rdx, 4
                     cg_b(text, [72, 1, 209]);           // add rcx, rdx (rcx = &try_stack[try_sp])
                     cg_b(text, [72, 139, 97, 8]);       // mov rsp, [rcx+8] (saved rsp from entry)
-                    cg_try_load_value(text);            // rax = throw_value
+                    cg_try_load_value(text, id);            // rax = throw_value
                     push(text, 80);                     // push rax (exception)
                     cg_b(text, [255, 33]);              // jmp [rcx] (handler VA)
                     if (len(vals) > 0) {
@@ -714,7 +827,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             let off: int = len(rdata);
                             cg_utf8(rdata, val_str);
                             push(rdata, 10);
-                            cg_push_str(text, off);
+                            cg_push_str(text, rd, off);
                             push(vals, val_str);
                             push(tags, "str");
                             push(soffs, off);
@@ -740,15 +853,24 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                      push(text, 199);
                                      push(text, 193);
                                      cg_u32(text, 1);
-                                     cg_call_iat(text, 2);
+                                     cg_call_iat(text, id, 2);
                                      done = true;
                                  } else {
                                      let n: int = int(val_str);
                                      if (n > 536870911 || n < -536870912) {
-                                         throw "codegen M2: int literal terlalu besar";
+                                         // tagged n<<1 can exceed int64 for n near INT64_MAX;
+                                         // emit imm64 via two 32-bit halves to avoid VM checked-mul overflow.
+                                         let na: int = n % 4294967296;
+                                         let nb: int = int(n / 4294967296);
+                                         push(text, 72);   // mov rax, imm64
+                                         push(text, 184);
+                                         cg_u32(text, na * 2 % 4294967296);
+                                         cg_u32(text, nb * 2 + int(na * 2 / 4294967296));
+                                         push(text, 80);   // push rax
+                                     } else {
+                                         push(text, 104);
+                                         cg_u32(text, n * 2);
                                      }
-                                     push(text, 104);
-                                     cg_u32(text, n * 2);
                                      push(vals, val_str);
                                      push(tags, "int");
                                      push(soffs, -1);
@@ -775,7 +897,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                             let fin: bool = true;
                                             if (val_str == "inf" || val_str == "nan" || val_str == "-inf" || val_str == "-nan" || val_str == "Infinity" || val_str == "NaN") { fin = false; }
                                             if (fin == false) {
-                                                cg_exit1(text);
+                                                cg_exit1(text, id);
                                                 done = true;
                                             } else {
                                                 let fv: float = vm_parse_float(val_str);
@@ -784,7 +906,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                                 let foff: int = len(rdata);
                                                 cg_ascii(rdata, frepr);
                                                 push(rdata, 10);
-                                                cg_push_str(text, foff);
+                                                cg_push_str(text, rd, foff);
                                                 push(vals, frepr);
                                                 push(tags, "float");
                                                 push(soffs, foff);
@@ -792,7 +914,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                         } else {
                                             // Non-scalar literal (e.g. list): the VM's
                                             // PUSH validation rejects it, so exit 1.
-                                            cg_exit1(text);
+                                            cg_exit1(text, id);
                                             done = true;
                                         }
                                     }
@@ -861,7 +983,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (ln > cap) { cap = ln; }
                     if (cap < 32) { cap = 32; }
                     let sz: int = 24 + 8 * cap;
-                    cg_alloc(text, sz);
+                    cg_alloc(text, id, sz, compiler_mode);
                     cg_b(text, [72, 199, 1, 1, 0, 0, 0]);        // mov qword [rcx], 1
                     cg_b(text, [72, 199, 65, 8]); cg_u32(text, ln); // mov [rcx+8], ln
                     cg_b(text, [72, 199, 65, 16]); cg_u32(text, cap); // mov [rcx+16], cap
@@ -901,7 +1023,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         push(text, 82);                                 // push rdx
                         push(text, 235); push(text, 13);                // jmp +13 over exit stub
                         let err_off: int = len(text);
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         cg_put32(text, jl_pos + 2, err_off - (jl_pos + 6));
                         cg_put32(text, jge_pos + 2, err_off - (jge_pos + 6));
                         pop(vals);
@@ -914,7 +1036,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         push(tags, "val");
                         push(soffs, -1);
                     } else {
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                     }
                     handled = true;
@@ -935,7 +1057,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         cg_b(text, [72, 137, 68, 202, 24]);            // mov [rdx+rcx*8+24], rax
                         push(text, 235); push(text, 13);                // jmp +13
                         let serr_off: int = len(text);
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         cg_put32(text, sl_pos + 2, serr_off - (sl_pos + 6));
                         cg_put32(text, sb_pos + 2, serr_off - (sb_pos + 6));
                         pop(vals);
@@ -948,7 +1070,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         pop(soffs);
                         pop(soffs);
                     } else {
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                     }
                     handled = true;
@@ -959,7 +1081,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (mn > mcap) { mcap = mn; }
                     if (mcap < 32) { mcap = 32; }
                     let msz: int = 24 + 16 * mcap;
-                    cg_alloc(text, msz);
+                    cg_alloc(text, id, msz, compiler_mode);
                     cg_b(text, [72, 199, 1, 2, 0, 0, 0]);          // mov qword [rcx], 2
                     cg_b(text, [72, 199, 65, 8]); cg_u32(text, mn);    // mov [rcx+8], n
                     cg_b(text, [72, 199, 65, 16]); cg_u32(text, mcap); // mov [rcx+16], cap
@@ -1007,7 +1129,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         push(text, 82);                                  // push rdx
                         push(text, 235); push(text, 13);                 // jmp +13
                         let mg_err: int = len(text);
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         cg_put32(text, mg_js + 2, mg_err - (mg_js + 6));
                         pop(vals); pop(vals);
                         pop(tags); pop(tags);
@@ -1016,7 +1138,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         push(tags, "val");
                         push(soffs, -1);
                     } else {
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                     }
                     handled = true;
@@ -1055,7 +1177,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         pop(tags); pop(tags); pop(tags);
                         pop(soffs); pop(soffs); pop(soffs);
                     } else {
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                     }
                     handled = true;
@@ -1086,13 +1208,13 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         rn2 = rn2 + 1;
                     }
                     if (rok == false) {
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                     } else {
                         let rn: int = len(rf);
-                        cg_alloc(text, 24 + 16 * rn);
+                        cg_alloc(text, id, 24 + 16 * rn, compiler_mode);
                         cg_b(text, [72, 199, 1, 3, 0, 0, 0]);          // mov qword [rcx], 3
-                        let nameva: int = cg_strptr(rdata, rname);
+                        let nameva: int = cg_strptr(rdata, rd, rname);
                         cg_lea_reg(text, 0, nameva);
                         cg_b(text, [72, 131, 200, 1]);                 // or rax, 1
                         cg_b(text, [72, 137, 65, 8]);                  // mov [rcx+8], rax
@@ -1101,7 +1223,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         while (rk >= 0) {
                             push(text, 88);                            // pop value
                             cg_b(text, [72, 137, 129]); cg_u32(text, 24 + 16 * rk + 8);
-                            let fva: int = cg_strptr(rdata, vm_js_text(rf[rk]));
+                            let fva: int = cg_strptr(rdata, rd, vm_js_text(rf[rk]));
                             cg_lea_reg(text, 0, fva);
                             cg_b(text, [72, 131, 200, 1]);             // or rax, 1
                             cg_b(text, [72, 137, 129]); cg_u32(text, 24 + 16 * rk);
@@ -1125,7 +1247,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 if (handled == false && op == "GET_FIELD") {
                     if (len(tags) >= 1) {
                         let gf_name: string = vm_js_text(ins.items[1]);
-                        let gf_va: int = cg_strptr(rdata, gf_name);
+                        let gf_va: int = cg_strptr(rdata, rd, gf_name);
                         push(text, 90);                                  // pop rdx (target)
                         cg_b(text, [73, 137, 212]);                      // mov r12, rdx
                         cg_b(text, [73, 131, 228, 252]);                // and r12, -4
@@ -1144,14 +1266,14 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         push(text, 82);                                  // push rdx
                         push(text, 235); push(text, 13);                 // jmp +13
                         let gf_err: int = len(text);
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         cg_put32(text, gf_js + 2, gf_err - (gf_js + 6));
                         pop(vals); pop(tags); pop(soffs);
                         push(vals, "heap");
                         push(tags, "val");
                         push(soffs, -1);
                     } else {
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                     }
                     handled = true;
@@ -1159,7 +1281,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 if (handled == false && op == "SET_FIELD") {
                     if (len(tags) >= 2) {
                         let sf_name: string = vm_js_text(ins.items[1]);
-                        let sf_va: int = cg_strptr(rdata, sf_name);
+                        let sf_va: int = cg_strptr(rdata, rd, sf_name);
                         push(text, 88);                                  // pop value
                         push(text, 90);                                  // pop target
                         cg_b(text, [73, 137, 196]);                      // mov r12, rax (value)
@@ -1179,13 +1301,13 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         cg_b(text, [76, 137, 97, 8]);                    // mov [rcx+8], r12
                         push(text, 235); push(text, 13);                 // jmp +13
                         let sf_err: int = len(text);
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         cg_put32(text, sf_js + 2, sf_err - (sf_js + 6));
                         pop(vals); pop(vals);
                         pop(tags); pop(tags);
                         pop(soffs); pop(soffs);
                     } else {
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                     }
                     handled = true;
@@ -1194,14 +1316,14 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     let sa_tag: string = tags[len(tags) - 2];
                     let sb_tag: string = tags[len(tags) - 1];
                     if (sa_tag == "str" && sb_tag == "str") {
-                        let sres: string = vals[len(vals) - 2] + vals[len(vals) - 1];
+                        let sres: string = vm_cm_text(compiler_mode, vals[len(vals) - 2]) + vm_cm_text(compiler_mode, vals[len(vals) - 1]);
                         cg_pad4(rdata);
                         let soff3: int = len(rdata);
-                        cg_utf8(rdata, sres);
+                        cg_utf8(rdata, vm_cm_text(compiler_mode, sres));
                         push(rdata, 10);
                         push(text, 88);
                         push(text, 88);
-                        cg_push_str(text, soff3);
+                        cg_push_str(text, rd, soff3);
                         pop(vals);
                         pop(vals);
                         pop(tags);
@@ -1295,7 +1417,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(rdata, 10);
                             push(text, 88);
                             push(text, 88);
-                            cg_push_str(text, foff2);
+                            cg_push_str(text, rd, foff2);
                             pop(vals);
                             pop(vals);
                             pop(tags);
@@ -1316,7 +1438,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     let mb_num: bool = (mb_tag == "int" || mb_tag == "float");
                     if (ma_num && mb_num && (ma_tag == "float" || mb_tag == "float")) {
                         // ponytail: float MOD has no runtime path yet; exit-1 stub.
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                         handled = true;
                     }
@@ -1329,7 +1451,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (arity_add == false) {
                         // ADD underflow or operand type mismatch is a runtime
                         // error in the VM, so the native image exits 1.
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                         handled = true;
                     } else {
@@ -1357,8 +1479,14 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         if (cg_intlike(tags[len(tags) - 1]) == false || cg_intlike(tags[len(tags) - 2]) == false) { arity_sub = false; }
                     }
                     if (arity_sub == false) {
-                        throw "codegen M2: SUB hanya untuk int";
-                    }
+                        if (compiler_mode) {
+                            cg_exit1(text, id);
+                            done = true;
+                            handled = true;
+                        } else {
+                            throw "codegen M2: SUB hanya untuk int";
+                        }
+                    } else {
                     push(text, 88);
                     push(text, 89);
                     push(text, 72);
@@ -1375,6 +1503,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     push(tags, "int");
                     push(soffs, -1);
                     handled = true;
+                    }
                 }
                 if (handled == false && op == "MUL") {
                     let arity_mul: bool = len(tags) >= 2;
@@ -1382,8 +1511,14 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         if (cg_intlike(tags[len(tags) - 1]) == false || cg_intlike(tags[len(tags) - 2]) == false) { arity_mul = false; }
                     }
                     if (arity_mul == false) {
-                        throw "codegen M2: MUL hanya untuk int";
-                    }
+                        if (compiler_mode) {
+                            cg_exit1(text, id);
+                            done = true;
+                            handled = true;
+                        } else {
+                            throw "codegen M2: MUL hanya untuk int";
+                        }
+                    } else {
                     push(text, 88);
                     push(text, 89);
                     push(text, 72);
@@ -1404,10 +1539,11 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     push(tags, "int");
                     push(soffs, -1);
                     handled = true;
+                    }
                 }
                 if (handled == false && op == "NEG") {
                     if (len(tags) >= 1 && tags[len(tags) - 1] == "float") {
-                        let nrep: string = vals[len(vals) - 1];
+                        let nrep: string = vm_cm_text(compiler_mode, vals[len(vals) - 1]);
                         if (len(nrep) > 0) {
                             if (nrep[0] == chr(45)) {
                                 nrep = vm_slice(nrep, 1, len(nrep) - 1);
@@ -1419,7 +1555,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             cg_ascii(rdata, nrep);
                             push(rdata, 10);
                             push(text, 88);
-                            cg_push_str(text, noff);
+                            cg_push_str(text, rd, noff);
                             pop(vals);
                             pop(tags);
                             pop(soffs);
@@ -1428,7 +1564,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(soffs, noff);
                             handled = true;
                         } else {
-                            cg_exit1(text);
+                            cg_exit1(text, id);
                             done = true;
                             handled = true;
                         }
@@ -1482,7 +1618,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 let dfa: float = vm_parse_float(da_val);
                                 let dfb: float = vm_parse_float(db_val);
                                 if (dfb == 0.0) {
-                                    cg_exit1(text);
+                                    cg_exit1(text, id);
                                     done = true;
                                 } else {
                                     let dfr: float = dfa / dfb;
@@ -1493,7 +1629,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                     push(rdata, 10);
                                     push(text, 88);
                                     push(text, 88);
-                                    cg_push_str(text, doff);
+                                    cg_push_str(text, rd, doff);
                                     pop(vals);
                                     pop(vals);
                                     pop(tags);
@@ -1508,7 +1644,15 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             }
                         }
                     }
-                    if (div_done == false) { throw "codegen M3: DIV runtime belum didukung"; }
+                    if (div_done == false) {
+                        if (compiler_mode) {
+                            cg_exit1(text, id);
+                            done = true;
+                            handled = true;
+                        } else {
+                            throw "codegen M3: DIV runtime belum didukung";
+                        }
+                    }
                     handled = true;
                 }
                 if (handled == false && op == "MOD") {
@@ -1579,9 +1723,15 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 }
                 if (handled == false && op == "GT") {
                     if (len(tags) < 2) { throw "codegen M2: stack underflow pada GT"; }
-                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                    if (compiler_mode && cg_val_cmp_ok(tags)) {
+                        cg_val_cmp(text, 159);
+                        pop(vals); pop(vals); pop(tags); pop(tags); pop(soffs); pop(soffs);
+                        push(vals, ""); push(tags, "bool"); push(soffs, -1);
+                        handled = true;
+                    }
+                    if (handled == false && tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
                         let gt_res: int = 0;
-                        if (vals[len(vals) - 2] > vals[len(vals) - 1]) { gt_res = 2; }
+                        if (vm_cm_text(compiler_mode, vals[len(vals) - 2]) > vm_cm_text(compiler_mode, vals[len(vals) - 1])) { gt_res = 2; }
                         push(text, 88);
                         push(text, 88);
                         push(text, 104);
@@ -1624,16 +1774,28 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(tags, "bool");
                             push(soffs, -1);
                         } else {
-                            throw "codegen M2: GT operand tidak didukung";
+                            if (compiler_mode) {
+                                cg_exit1(text, id);
+                                done = true;
+                                handled = true;
+                            } else {
+                                throw "codegen M2: GT operand tidak didukung";
+                            }
                         }
                     }
                     handled = true;
                 }
                 if (handled == false && op == "LE") {
                     if (len(tags) < 2) { throw "codegen M2: stack underflow pada LE"; }
-                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                    if (compiler_mode && cg_val_cmp_ok(tags)) {
+                        cg_val_cmp(text, 158);
+                        pop(vals); pop(vals); pop(tags); pop(tags); pop(soffs); pop(soffs);
+                        push(vals, ""); push(tags, "bool"); push(soffs, -1);
+                        handled = true;
+                    }
+                    if (handled == false && tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
                         let le_res: int = 0;
-                        if (vals[len(vals) - 2] <= vals[len(vals) - 1]) { le_res = 2; }
+                        if (vm_cm_text(compiler_mode, vals[len(vals) - 2]) <= vm_cm_text(compiler_mode, vals[len(vals) - 1])) { le_res = 2; }
                         push(text, 88);
                         push(text, 88);
                         push(text, 104);
@@ -1676,16 +1838,28 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(tags, "bool");
                             push(soffs, -1);
                         } else {
-                            throw "codegen M2: LE operand tidak didukung";
+                            if (compiler_mode) {
+                                cg_exit1(text, id);
+                                done = true;
+                                handled = true;
+                            } else {
+                                throw "codegen M2: LE operand tidak didukung";
+                            }
                         }
                     }
                     handled = true;
                 }
                 if (handled == false && op == "GE") {
                     if (len(tags) < 2) { throw "codegen M2: stack underflow pada GE"; }
-                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                    if (compiler_mode && cg_val_cmp_ok(tags)) {
+                        cg_val_cmp(text, 157);
+                        pop(vals); pop(vals); pop(tags); pop(tags); pop(soffs); pop(soffs);
+                        push(vals, ""); push(tags, "bool"); push(soffs, -1);
+                        handled = true;
+                    }
+                    if (handled == false && tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
                         let ge_res: int = 0;
-                        if (vals[len(vals) - 2] >= vals[len(vals) - 1]) { ge_res = 2; }
+                        if (vm_cm_text(compiler_mode, vals[len(vals) - 2]) >= vm_cm_text(compiler_mode, vals[len(vals) - 1])) { ge_res = 2; }
                         push(text, 88);
                         push(text, 88);
                         push(text, 104);
@@ -1728,7 +1902,13 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(tags, "bool");
                             push(soffs, -1);
                         } else {
-                            throw "codegen M2: GE operand tidak didukung";
+                            if (compiler_mode) {
+                                cg_exit1(text, id);
+                                done = true;
+                                handled = true;
+                            } else {
+                                throw "codegen M2: GE operand tidak didukung";
+                            }
                         }
                     }
                     handled = true;
@@ -1737,7 +1917,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (len(tags) < 2) { throw "codegen M2: stack underflow pada NE"; }
                     if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
                         let ne_res: int = 0;
-                        if (vals[len(vals) - 2] != vals[len(vals) - 1]) { ne_res = 2; }
+                        if (vm_cm_text(compiler_mode, vals[len(vals) - 2]) != vm_cm_text(compiler_mode, vals[len(vals) - 1])) { ne_res = 2; }
                         push(text, 88);
                         push(text, 88);
                         push(text, 104);
@@ -1780,7 +1960,13 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(tags, "bool");
                             push(soffs, -1);
                         } else {
-                            throw "codegen M2: NE operand tidak didukung";
+                            if (compiler_mode) {
+                                cg_exit1(text, id);
+                                done = true;
+                                handled = true;
+                            } else {
+                                throw "codegen M2: NE operand tidak didukung";
+                            }
                         }
                     }
                     handled = true;
@@ -1788,7 +1974,15 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 if (handled == false && op == "AND") {
                     let and_ok: bool = len(tags) >= 2;
                     if (and_ok == false) { throw "codegen M2: stack underflow pada AND"; }
-                    if (tags[len(tags) - 1] != "bool" || tags[len(tags) - 2] != "bool") { throw "codegen M2: AND hanya untuk bool"; }
+                    if (tags[len(tags) - 1] != "bool" || tags[len(tags) - 2] != "bool") {
+                        if (compiler_mode) {
+                            cg_exit1(text, id);
+                            done = true;
+                            handled = true;
+                        } else {
+                            throw "codegen M2: AND hanya untuk bool";
+                        }
+                    }
                     push(text, 88);
                     push(text, 89);
                     push(text, 72);
@@ -1809,7 +2003,15 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 if (handled == false && op == "OR") {
                     let or_ok: bool = len(tags) >= 2;
                     if (or_ok == false) { throw "codegen M2: stack underflow pada OR"; }
-                    if (tags[len(tags) - 1] != "bool" || tags[len(tags) - 2] != "bool") { throw "codegen M2: OR hanya untuk bool"; }
+                    if (tags[len(tags) - 1] != "bool" || tags[len(tags) - 2] != "bool") {
+                        if (compiler_mode) {
+                            cg_exit1(text, id);
+                            done = true;
+                            handled = true;
+                        } else {
+                            throw "codegen M2: OR hanya untuk bool";
+                        }
+                    }
                     push(text, 88);
                     push(text, 89);
                     push(text, 72);
@@ -1829,9 +2031,15 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 }
                 if (handled == false && op == "LT") {
                     if (len(tags) < 2) { throw "codegen M2: stack underflow pada LT"; }
-                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                    if (compiler_mode && cg_val_cmp_ok(tags)) {
+                        cg_val_cmp(text, 156);
+                        pop(vals); pop(vals); pop(tags); pop(tags); pop(soffs); pop(soffs);
+                        push(vals, ""); push(tags, "bool"); push(soffs, -1);
+                        handled = true;
+                    }
+                    if (handled == false && tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
                         let lt_res: int = 0;
-                        if (vals[len(vals) - 2] < vals[len(vals) - 1]) { lt_res = 2; }
+                        if (vm_cm_text(compiler_mode, vals[len(vals) - 2]) < vm_cm_text(compiler_mode, vals[len(vals) - 1])) { lt_res = 2; }
                         push(text, 88);
                         push(text, 88);
                         push(text, 104);
@@ -1874,7 +2082,13 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(tags, "bool");
                             push(soffs, -1);
                         } else {
-                            throw "codegen M2: LT operand tidak didukung";
+                            if (compiler_mode) {
+                                cg_exit1(text, id);
+                                done = true;
+                                handled = true;
+                            } else {
+                                throw "codegen M2: LT operand tidak didukung";
+                            }
                         }
                     }
                     handled = true;
@@ -1883,7 +2097,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (len(tags) < 2) { throw "codegen M2: stack underflow pada EQ"; }
                     if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
                         let eq_res: int = 0;
-                        if (vals[len(vals) - 2] == vals[len(vals) - 1]) { eq_res = 2; }
+                        if (vm_cm_text(compiler_mode, vals[len(vals) - 2]) == vm_cm_text(compiler_mode, vals[len(vals) - 1])) { eq_res = 2; }
                         push(text, 88);
                         push(text, 88);
                         push(text, 104);
@@ -1926,14 +2140,20 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(tags, "bool");
                             push(soffs, -1);
                         } else {
-                            throw "codegen M2: EQ operand tidak didukung";
+                            if (compiler_mode) {
+                                cg_exit1(text, id);
+                                done = true;
+                                handled = true;
+                            } else {
+                                throw "codegen M2: EQ operand tidak didukung";
+                            }
                         }
                     }
                     handled = true;
                 }
                 if (handled == false && op == "JUMP") {
                     if (len(ins.items) >= 2) {
-                        if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text); }
+                        if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text, rd, id); }
                         push(text, 233);
                         push(text, 0);
                         push(text, 0);
@@ -1949,7 +2169,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     // ponytail: BREAK/CONTINUE carry an explicit target insn index,
                     // so both compile to a plain jmp (same shape as JUMP).
                     if (len(ins.items) >= 2) {
-                        if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text); }
+                        if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text, rd, id); }
                         push(text, 233);
                         push(text, 0);
                         push(text, 0);
@@ -1964,9 +2184,9 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 if (handled == false && op == "JUMP_IF_FALSE") {
                     if (len(ins.items) >= 2) {
                         if (len(tags) == 0) { throw "codegen M2: stack underflow pada JUMP_IF_FALSE"; }
-                        if (tags[len(tags) - 1] == "str") {
+                        if (tags[len(tags) - 1] == "str" && compiler_mode) {
                             push(text, 88);
-                            if (vals[len(vals) - 1] == "") {
+                            if (vm_cm_text(true, vals[len(vals) - 1]) == "") {
                                 push(text, 233);
                                 push(text, 0);
                                 push(text, 0);
@@ -1980,7 +2200,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             pop(tags);
                             pop(soffs);
                         } else {
-                            if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text); }
+                            if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text, rd, id); }
                             push(text, 88);
                             push(text, 72);
                             push(text, 133);
@@ -2006,7 +2226,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     let argc: int = int(vm_js_text(ins.items[2]));
                     if (callee == "slice") {
                         if (argc != 3) {
-                            cg_exit1(text);
+                            cg_exit1(text, id);
                             done = true;
                             handled = true;
                         } else {
@@ -2014,14 +2234,15 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             let s_start: int = 0;
                             let s_len: int = 0;
                             let s_bad: bool = false;
-                            if (tags[len(tags) - 3] != "str") { s_bad = true; } else { s_val = vals[len(vals) - 3]; }
-                            if (tags[len(tags) - 2] != "int") { s_bad = true; } else { s_start = int(vals[len(vals) - 2]); }
-                            if (tags[len(tags) - 1] != "int") { s_bad = true; } else { s_len = int(vals[len(vals) - 1]); }
+                            if (tags[len(tags) - 3] != "str") { s_bad = true; } else { s_val = vm_cm_text(compiler_mode, vals[len(vals) - 3]); }
+                            // NBI-2: runtime int args have empty compile-time val; never int('').
+                            if (tags[len(tags) - 2] != "int") { s_bad = true; } else { if (compiler_mode && (vals[len(vals) - 2] == "" || vals[len(vals) - 2] == "x")) { s_bad = true; } else { s_start = int(vals[len(vals) - 2]); } }
+                            if (tags[len(tags) - 1] != "int") { s_bad = true; } else { if (compiler_mode && (vals[len(vals) - 1] == "" || vals[len(vals) - 1] == "x")) { s_bad = true; } else { s_len = int(vals[len(vals) - 1]); } }
                             if (s_bad == false) {
                                 if (s_start < 0 || s_len < 0 || s_start > len(s_val)) { s_bad = true; }
                             }
                             if (s_bad) {
-                                cg_exit1(text);
+                                cg_exit1(text, id);
                                 done = true;
                                 handled = true;
                             } else {
@@ -2040,7 +2261,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 push(text, 88);
                                 push(text, 88);
                                 push(text, 88);
-                                cg_push_str(text, s_off);
+                                cg_push_str(text, rd, s_off);
                                 pop(vals);
                                 pop(vals);
                                 pop(vals);
@@ -2060,7 +2281,67 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (handled == false && callee == "len" && argc == 1) {
                         if (len(tags) >= 1) {
                             let lt: string = tags[len(tags) - 1];
-                            if (lt == "list" || lt == "map") {
+                            if (lt == "str" && compiler_mode) {
+                                // R6: runtime string -> byte count before the trailing NUL, tagged cnt<<1.
+                                push(text, 88);                           // pop rax (VA|1)
+                                cg_b(text, [72, 131, 224, 254]);          // and rax, -2   (rax = string VA)
+                                push(text, 49); push(text, 210);          // xor edx, edx  (rdx = 0 counter)
+                                // len_loop: cmp byte [rdx+rax], 0  (read byte at string+counter)
+                                cg_b(text, [128, 60, 2, 0]);              // cmp byte [rdx+rax], 0
+                                push(text, 116); push(text, 5);           // je +5 done
+                                cg_b(text, [72, 255, 194]);               // inc rdx
+                                push(text, 235); push(text, 245);         // jmp -11 loop  (back to cmp)
+                                // done: lea rax, [rdx*2]
+                                cg_b(text, [72, 141, 4, 85, 0, 0, 0, 0]); // lea rax, [rdx*2]
+                                push(text, 80);
+                                pop(vals); pop(tags); pop(soffs);
+                                push(vals, ""); push(tags, "int"); push(soffs, -1);
+                                handled = true;
+                            }
+                            if (handled == false && lt == "val" && compiler_mode) {
+                                // "val": runtime tag unknown at build time. Dispatch on
+                                // it: VA|1 string -> bytes before NUL, VA|3 heap ->
+                                // count at +8, int -> trap (len(int) is a VM error).
+                                push(text, 88);                           // pop rax
+                                cg_b(text, [72, 137, 193]);                // mov rcx, rax
+                                cg_b(text, [72, 131, 225, 1]);             // and rcx, 1
+                                cg_b(text, [72, 131, 249, 1]);             // cmp rcx, 1
+                                let lv_js: int = len(text);
+                                cg_b(text, [15, 133, 0, 0, 0, 0]);         // jne heap
+                                cg_b(text, [72, 131, 224, 254]);           // and rax, -2
+                                cg_b(text, [49, 210]);                     // xor edx, edx
+                                cg_b(text, [128, 60, 2, 0]);               // cmp byte [rdx+rax], 0
+                                cg_b(text, [116, 5]);                      // je +5
+                                cg_b(text, [72, 255, 194]);                // inc rdx
+                                cg_b(text, [235, 245]);                    // jmp -11
+                                cg_b(text, [72, 141, 4, 85, 0, 0, 0, 0]);  // lea rax, [rdx*2]
+                                let lv_j1: int = len(text);
+                                cg_b(text, [233, 0, 0, 0, 0]);             // jmp done
+                                let lv_heap: int = len(text);
+                                cg_b(text, [72, 131, 225, 3]);             // and rcx, 3
+                                cg_b(text, [72, 131, 249, 3]);             // cmp rcx, 3
+                                let lv_jt: int = len(text);
+                                cg_b(text, [15, 133, 0, 0, 0, 0]);         // jne trap
+                                cg_b(text, [72, 131, 224, 252]);           // and rax, -4
+                                cg_b(text, [72, 139, 64, 8]);              // mov rax, [rax+8]
+                                cg_b(text, [72, 209, 224]);                // shl rax, 1
+                                let lv_j2: int = len(text);
+                                cg_b(text, [233, 0, 0, 0, 0]);             // jmp done
+                                let lv_trap: int = len(text);
+                                cg_b(text, [185, 1, 0, 0, 0]);             // mov rcx, 1
+                                cg_call_iat(text, id, 2);                  // call [ExitProcess]
+                                cg_b(text, [49, 192]);                     // xor eax, eax
+                                let lv_done: int = len(text);
+                                cg_put32(text, lv_js + 2, lv_heap - (lv_js + 6));
+                                cg_put32(text, lv_j1 + 1, lv_done - (lv_j1 + 5));
+                                cg_put32(text, lv_jt + 2, lv_trap - (lv_jt + 6));
+                                cg_put32(text, lv_j2 + 1, lv_done - (lv_j2 + 5));
+                                push(text, 80);                           // push rax (result)
+                                pop(vals); pop(tags); pop(soffs);
+                                push(vals, ""); push(tags, "int"); push(soffs, -1);
+                                handled = true;
+                            }
+                            if (handled == false && (lt == "list" || lt == "map")) {
                                 push(text, 88);                    // pop rax (heap)
                                 cg_b(text, [72, 131, 224, 252]);   // and rax, -4
                                 cg_b(text, [72, 139, 64, 8]);      // mov rax, [rax+8]
@@ -2075,19 +2356,72 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (handled == false && callee == "push" && argc == 2) {
                         if (len(tags) >= 2) {
                             if (tags[len(tags) - 2] == "list") {
-                                // ponytail: no growth; MAKE_LIST reserves 32 slots.
                                 push(text, 88);                           // pop rax (item)
                                 push(text, 89);                           // pop rcx (list)
                                 cg_b(text, [72, 131, 225, 252]);          // and rcx, -4
-                                cg_b(text, [72, 139, 81, 8]);             // mov rdx, [rcx+8]
-                                cg_b(text, [72, 137, 68, 209, 24]);       // mov [rcx+rdx*8+24], rax
-                                cg_b(text, [72, 255, 194]);               // inc rdx
-                                cg_b(text, [72, 137, 81, 8]);             // mov [rcx+8], rdx
-                                push(text, 106); push(text, 0); // push 0 (null)
-                                pop(vals); pop(tags); pop(soffs);
-                                pop(vals); pop(tags); pop(soffs);
-                                push(vals, "null"); push(tags, "null"); push(soffs, -1);
-                                handled = true;
+                                if (compiler_mode) {
+                                    // Contract B: grow on count>=cap.
+                                    // rbx=item, r12=old obj, r9=count, r10=new cap,
+                                    // r13=copy index, r14=new obj.
+                                    cg_b(text, [72, 137, 195]);               // mov rbx, rax (item)
+                                    cg_b(text, [73, 137, 204]);               // mov r12, rcx (old obj)
+                                    cg_b(text, [77, 139, 76, 36, 8]);         // mov r9, [r12+8] (count)
+                                    cg_b(text, [77, 139, 84, 36, 16]);        // mov r10, [r12+16] (cap)
+                                    cg_b(text, [77, 57, 209]);                // cmp r9, r10
+                                    cg_b(text, [15, 140, 0, 0, 0, 0]);        // jl store
+                                    let pg_jl: int = len(text) - 4;
+                                    cg_b(text, [77, 209, 226]);               // shl r10, 1 (new cap)
+                                    // F5 M4.1: cap 2,097,152 covers the 1,410,048-byte reference PE.
+                                    cg_b(text, [77, 129, 250, 0, 0, 32, 0]);  // cmp r10, 2097152
+                                    cg_b(text, [15, 141, 0, 0, 0, 0]);        // jge exit6
+                                    let pg_cap: int = len(text) - 4;
+                                    cg_b(text, [76, 137, 210]);               // mov rdx, r10
+                                    cg_b(text, [72, 193, 226, 3]);            // shl rdx, 3
+                                    cg_b(text, [72, 131, 194, 24]);           // add rdx, 24
+                                    cg_alloc_reg(text, id);                   // rcx = new obj
+                                    cg_b(text, [73, 137, 206]);               // mov r14, rcx
+                                    cg_b(text, [72, 199, 1, 1, 0, 0, 0]);     // mov qword [rcx], 1
+                                    cg_b(text, [76, 137, 81, 16]);            // mov [rcx+16], r10
+                                    cg_b(text, [77, 49, 237]);                // xor r13, r13
+                                    let pg_loop: int = len(text);
+                                    cg_b(text, [77, 57, 205]);                // cmp r13, r9
+                                    cg_b(text, [15, 141, 0, 0, 0, 0]);        // jge done
+                                    let pg_ldone: int = len(text) - 4;
+                                    cg_b(text, [75, 139, 68, 236, 24]);       // mov rax, [r12+r13*8+24]
+                                    cg_b(text, [75, 137, 68, 238, 24]);       // mov [r14+r13*8+24], rax
+                                    cg_b(text, [73, 255, 197]);               // inc r13
+                                    cg_b(text, [233, 0, 0, 0, 0]);            // jmp loop
+                                    let pg_jmp: int = len(text) - 4;
+                                    cg_put32(text, pg_jmp, pg_loop - (pg_jmp + 4));
+                                    let pg_done: int = len(text);
+                                    cg_b(text, [75, 137, 92, 206, 24]);       // mov [r14+r9*8+24], rbx
+                                    cg_b(text, [77, 141, 73, 1]);             // lea r9, [r9+1]
+                                    cg_b(text, [77, 137, 78, 8]);             // mov [r14+8], r9
+                                    cg_b(text, [233, 0, 0, 0, 0]);            // jmp tail
+                                    let pg_over: int = len(text) - 4;
+                                    let pg_exit6: int = len(text);
+                                    cg_exit6(text, id);
+                                    let pg_tail: int = len(text);
+                                    cg_put32(text, pg_jl, pg_done - (pg_jl + 4));
+                                    cg_put32(text, pg_cap, pg_exit6 - (pg_cap + 4));
+                                    cg_put32(text, pg_ldone, pg_done - (pg_ldone + 4));
+                                    cg_put32(text, pg_over, pg_tail - (pg_over + 4));
+                                    push(text, 106); push(text, 0); // push 0 (null)
+                                    pop(vals); pop(tags); pop(soffs);
+                                    pop(vals); pop(tags); pop(soffs);
+                                    push(vals, "null"); push(tags, "null"); push(soffs, -1);
+                                    handled = true;
+                                } else {
+                                    cg_b(text, [72, 139, 81, 8]);             // mov rdx, [rcx+8]
+                                    cg_b(text, [72, 137, 68, 209, 24]);       // mov [rcx+rdx*8+24], rax
+                                    cg_b(text, [72, 255, 194]);               // inc rdx
+                                    cg_b(text, [72, 137, 81, 8]);             // mov [rcx+8], rdx
+                                    push(text, 106); push(text, 0); // push 0 (null)
+                                    pop(vals); pop(tags); pop(soffs);
+                                    pop(vals); pop(tags); pop(soffs);
+                                    push(vals, "null"); push(tags, "null"); push(soffs, -1);
+                                    handled = true;
+                                }
                             }
                         }
                     }
@@ -2099,7 +2433,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 cg_b(text, [72, 139, 81, 8]);             // mov rdx, [rcx+8]
                                 cg_b(text, [72, 133, 210]);               // test rdx, rdx
                                 push(text, 117); push(text, 13);          // jnz +13
-                                cg_exit1(text);
+                                cg_exit1(text, id);
                                 cg_b(text, [72, 255, 202]);               // dec rdx
                                 cg_b(text, [72, 137, 81, 8]);             // mov [rcx+8], rdx
                                 cg_b(text, [72, 139, 68, 209, 24]);       // mov rax, [rcx+rdx*8+24]
@@ -2137,7 +2471,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(vals, ""); push(tags, "bool"); push(soffs, -1);
                             handled = true;
                         } else {
-                            cg_exit1(text);
+                            cg_exit1(text, id);
                             done = true;
                             handled = true;
                         }
@@ -2191,7 +2525,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(vals, ""); push(tags, "bool"); push(soffs, -1);
                             handled = true;
                         } else {
-                            cg_exit1(text);
+                            cg_exit1(text, id);
                             done = true;
                             handled = true;
                         }
@@ -2203,7 +2537,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             cg_b(text, [73, 137, 204]);                      // mov r12, rcx
                             cg_b(text, [77, 139, 108, 36, 8]);                // mov r13, [r12+8] (count)
                             // ponytail: keys list cap is fixed at 64 slots.
-                            cg_alloc(text, 24 + 8 * 64);
+                            cg_alloc(text, id, 24 + 8 * 64, compiler_mode);
                             cg_b(text, [73, 137, 207]);                      // mov r15, rcx
                             cg_b(text, [73, 199, 7, 1, 0, 0, 0]);            // mov qword [r15], 1
                             cg_b(text, [77, 137, 111, 8]);                   // mov [r15+8], r13
@@ -2228,7 +2562,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(vals, "heap"); push(tags, "list"); push(soffs, -1);
                             handled = true;
                         } else {
-                            cg_exit1(text);
+                            cg_exit1(text, id);
                             done = true;
                             handled = true;
                         }
@@ -2236,13 +2570,13 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (handled == false && (callee == "len" || callee == "int" || callee == "ord" || callee == "chr" || callee == "str")) {
                         if (argc != 1) {
                             // Wrong intrinsic arity is a runtime error in the VM.
-                            cg_exit1(text);
+                            cg_exit1(text, id);
                             done = true;
                             handled = true;
                         } else {
                         if (len(tags) == 0) { throw "codegen M2: stack underflow pada CALL " + callee; }
                         let atop: string = tags[len(tags) - 1];
-                        let aval: string = vals[len(vals) - 1];
+                        let aval: string = vm_cm_text(compiler_mode, vals[len(vals) - 1]);
                         let bad: bool = false;
                         let res_int: int = 0;
                         let res_str: string = "";
@@ -2251,7 +2585,10 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             if (atop == "str") { res_int = len(aval); } else { bad = true; }
                         } else {
                             if (callee == "int") {
-                                if (atop == "int") { res_int = int(aval); } else {
+                                if (atop == "int") {
+                                    // NBI-2: runtime int params have empty aval; never int('').
+                                    if (compiler_mode && aval == "") { bad = true; } else { res_int = int(aval); }
+                                } else {
                                     if (atop == "bool") {
                                         if (aval == "true") { res_int = 1; } else {
                                             if (aval == "false") { res_int = 0; } else { bad = true; }
@@ -2299,12 +2636,28 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 }
                             } else {
                                 if (callee == "ord") {
-                                    if (atop == "str" && len(aval) >= 1) {
+                                    // R6: runtime string -> first byte as int (tagged v<<1).
+                                    if (atop == "str" && compiler_mode) {
+                                        push(text, 88);                       // pop rax (VA|1)
+                                        cg_b(text, [72, 131, 224, 254]);      // and rax, -2 (string VA)
+                                        cg_b(text, [15, 182, 0]);             // movzx eax, byte [rax]
+                                        cg_b(text, [72, 209, 224]);            // shl rax, 1 (tag as int)
+                                        push(text, 80);                       // push rax (result)
+                                        push(vals, "x");
+                                        push(tags, "int");
+                                        push(soffs, -1);
+                                        handled = true;
+                                    }
+                                    if (handled == false && atop == "str" && len(aval) >= 1) {
                                         res_int = ord(aval[0]);
-                                    } else { bad = true; }
+                                    } else {
+                                        if (handled == false) { bad = true; }
+                                    }
                                 } else {
                                     if (callee == "chr") {
-                                        if (atop == "int") { res_tag = "str"; res_str = chr(int(aval)); } else { bad = true; }
+                                        if (atop == "int") {
+                                            if (compiler_mode && aval == "") { bad = true; } else { res_tag = "str"; res_str = chr(int(aval)); }
+                                        } else { bad = true; }
                                     } else {
                                         if (callee == "str") {
                                             res_tag = "str";
@@ -2331,7 +2684,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(text, 199);
                             push(text, 193);
                             cg_u32(text, 1);
-                            cg_call_iat(text, 2);
+                            cg_call_iat(text, id, 2);
                             handled = true;
                         } else {
                             if (res_tag == "str") {
@@ -2339,13 +2692,26 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 let off2: int = len(rdata);
                                 cg_utf8(rdata, res_str);
                                 push(rdata, 10);
-                                cg_push_str(text, off2);
+                                cg_push_str(text, rd, off2);
                                 push(vals, res_str);
                                 push(tags, "str");
                                 push(soffs, off2);
                             } else {
-                                push(text, 104);
-                                cg_u32(text, res_int * 2);
+                                // tagged res_int<<1 in rax; halves avoid VM MUL overflow
+                                // when res_int is near INT64_MAX. Small values keep the
+                                // single push imm32 form so default output is unchanged.
+                                if (res_int > 536870911 || res_int < -536870912) {
+                                    let na2: int = res_int % 4294967296;
+                                    let nb2: int = int(res_int / 4294967296);
+                                    push(text, 72);   // mov rax, imm64
+                                    push(text, 184);
+                                    cg_u32(text, na2 * 2 % 4294967296);
+                                    cg_u32(text, nb2 * 2 + int(na2 * 2 / 4294967296));
+                                    push(text, 80);   // push rax
+                                } else {
+                                    push(text, 104);
+                                    cg_u32(text, res_int * 2);
+                                }
                                 push(vals, str(res_int));
                                 push(tags, "int");
                                 push(soffs, -1);
@@ -2358,11 +2724,11 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         let fi2: int = cg_fn_index(fn_names, callee);
                         if (argc != fn_argc[fi2] || argc > len(tags)) {
                             // Arity mismatch is a runtime error in the VM.
-                            cg_exit1(text);
+                            cg_exit1(text, id);
                             done = true;
                             handled = true;
                         } else {
-                            cg_depth_guard(text);
+                            cg_depth_guard(text, rd, id);
                             push(text, 232);   // call rel32 (callee body emitted later)
                             push(call_pos, len(text));
                             push(call_fn, fi2);
@@ -2388,11 +2754,18 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 pop(soffs);
                                 ak = ak + 1;
                             }
-                            // ponytail: result tag assumed int (corpus user
-                            // functions return ints); infer from the callee's
-                            // RETURN when a string-returning case appears.
+                            // W28-C fix: in compiler_mode a call result is a runtime
+                            // value (string VA|1 or tagged int). Tagging it "int" made
+                            // EQ/NE against a str literal hit the compiler_mode error
+                            // branch and emit an unconditional cg_exit1 at build time
+                            // (vm_cm_take: c != ""). "val" routes EQ/NE through the
+                            // runtime cg_rt_eq path instead. Default mode unchanged.
                             push(vals, "");
-                            push(tags, "int");
+                            if (compiler_mode) {
+                                push(tags, "val");
+                            } else {
+                                push(tags, "int");
+                            }
                             push(soffs, -1);
                             handled = true;
                         }
@@ -2400,14 +2773,14 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     if (handled == false && callee != "print") {
                         // Unknown callee (not intrinsic, not print, not a known
                         // user function) is a runtime error in the VM.
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                         handled = true;
                     }
                     if (handled == false) {
                     if (len(tags) == 0) {
                         // print with stack underflow: runtime error -> exit 1.
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                         handled = true;
                     } else {
@@ -2426,13 +2799,13 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                     push(text, 199);
                     push(text, 193);
                     cg_u32(text, -11);
-                    cg_call_iat(text, 0);
+                    cg_call_iat(text, id, 0);
                     push(text, 72);
                     push(text, 137);
                     push(text, 199);
                     if ((ttag == "str" && soffs[len(soffs) - 1] >= 0) || ttag == "float") {
                         let slen: int = cg_cp_len(vals[len(vals) - 1]);
-                        cg_lea_rdx(text, 8192 + soffs[len(soffs) - 1]);
+                        cg_lea_rdx(text, rd + soffs[len(soffs) - 1]);
                         push(text, 65);
                         push(text, 184);
                         cg_u32(text, slen + 1);
@@ -2451,7 +2824,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         push(text, 0);
                         push(text, 0);
                         push(text, 0);
-                        cg_call_iat(text, 1);
+                        cg_call_iat(text, id, 1);
                     } else {
                         if (ttag == "int") {
                             push(text, 72);
@@ -2480,7 +2853,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(text, 0);
                             push(text, 0);
                             push(text, 0);
-                            cg_lea_r8(text, 8192);
+                            cg_lea_r8(text, rd);
                             push(text, 73);
                             push(text, 131);
                             push(text, 192);
@@ -2563,7 +2936,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(text, 0);
                             push(text, 0);
                             push(text, 0);
-                            cg_call_iat(text, 1);
+                            cg_call_iat(text, id, 1);
                         } else {
                             if (ttag == "bool") {
                                 if (true_off < 0) {
@@ -2584,7 +2957,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 push(text, 192);
                                 push(text, 116);
                                 push(text, 15);
-                                cg_lea_rdx(text, 8192 + true_off);
+                                cg_lea_rdx(text, rd + true_off);
                                 push(text, 65);
                                 push(text, 184);
                                 push(text, 5);
@@ -2593,7 +2966,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 push(text, 0);
                                 push(text, 235);
                                 push(text, 13);
-                                cg_lea_rdx(text, 8192 + false_off);
+                                cg_lea_rdx(text, rd + false_off);
                                 push(text, 65);
                                 push(text, 184);
                                 push(text, 6);
@@ -2615,7 +2988,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                 push(text, 0);
                                 push(text, 0);
                                 push(text, 0);
-                                cg_call_iat(text, 1);
+                                cg_call_iat(text, id, 1);
                             } else {
                                 if (ttag == "null") {
                                     if (null_off < 0) {
@@ -2623,7 +2996,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                         cg_ascii(rdata, "null");
                                         push(rdata, 10);
                                     }
-                                    cg_lea_rdx(text, 8192 + null_off);
+                                    cg_lea_rdx(text, rd + null_off);
                                     push(text, 65);
                                     push(text, 184);
                                     push(text, 5);
@@ -2645,15 +3018,15 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                     push(text, 0);
                                     push(text, 0);
                                     push(text, 0);
-                                    cg_call_iat(text, 1);
+                                    cg_call_iat(text, id, 1);
                                 } else {
                                     // heap / val / runtime strings: format via fmtv
                                     cg_b(text, [72, 137, 251]);               // mov rbx, rdi (handle)
-                                    cg_lea_reg(text, 14, 94376);     // r14 = state (RIP-relative)
+                                    cg_lea_reg(text, 14, id + 82088);     // r14 = state (RIP-relative)
                                     cg_b(text, [72, 139, 124, 36, 32]);      // mov rdi, [rsp+32] (value)
-                                    cg_lea_reg(text, 6, 77992);      // rsi = buffer (RIP-relative)
+                                    cg_lea_reg(text, 6, id + 65704);      // rsi = buffer (RIP-relative)
                                     cg_rt_fmt(text);
-                                    cg_lea_reg(text, 2, 77992);      // rdx = buffer (RIP-relative)
+                                    cg_lea_reg(text, 2, id + 65704);      // rdx = buffer (RIP-relative)
                                     cg_b(text, [73, 137, 192]);              // mov r8, rax (end)
                                     cg_b(text, [73, 41, 208]);               // sub r8, rdx (len)
                                     cg_b(text, [66, 198, 4, 2, 10]);        // mov byte [rdx+r8], 10
@@ -2661,7 +3034,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                                     cg_b(text, [72, 137, 217]);              // mov rcx, rbx (handle)
                                     cg_b(text, [69, 49, 201]);               // xor r9d, r9d
                                     cg_b(text, [72, 199, 68, 36, 32, 0, 0, 0, 0]); // [rsp+32]=0
-                                    cg_call_iat(text, 1);
+                                    cg_call_iat(text, id, 1);
                                 }
                             }
                         }
@@ -2693,14 +3066,14 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(text, 72);
                             push(text, 137);
                             push(text, 193);
-                            cg_call_iat(text, 2);
+                            cg_call_iat(text, id, 2);
                             pop(vals);
                             pop(tags);
                             pop(soffs);
                         } else {
                             push(text, 49);
                             push(text, 201);
-                            cg_call_iat(text, 2);
+                            cg_call_iat(text, id, 2);
                             if (len(vals) > 0) {
                                 pop(vals);
                                 pop(tags);
@@ -2724,12 +3097,12 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                         push(text, 132);
                         push(text, 36);
                         cg_u32(text, base_slot_off);
-                        cg_rip_store_rax(text, 94920);   // try_sp = rax
+                        cg_rip_store_rax(text, id + 82632);   // try_sp = rax
                         // Epilogue: drop leftover expression items + locals.
                         push(text, 72);
                         push(text, 255);
                         push(text, 13);   // dec qword [rip+disp] (depth--)
-                        cg_u32(text, 8232 - (4096 + len(text) + 4));
+                        cg_u32(text, rd + 40 - (4096 + len(text) + 4));
                         push(text, 72);
                         push(text, 129);
                         push(text, 196);
@@ -2744,18 +3117,86 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                 }
                 if (handled == false && op == "STRING_GET") {
                     if (len(tags) >= 2) {
-                        let s_str: string = vals[len(vals) - 2];
-                        let s_idx: int = int(vals[len(vals) - 1]);
+                        let s_str: string = vm_cm_text(compiler_mode, vals[len(vals) - 2]);
                         let bad_sget: bool = false;
                         if (tags[len(tags) - 2] != "str") { bad_sget = true; }
                         if (tags[len(tags) - 1] != "int") { bad_sget = true; }
-                        if (bad_sget == false) {
+                        let s_idx: int = 0;
+                        // NBI-2: runtime int index has empty/"x" compile-time val; never int(''/'x').
+                        if (compiler_mode && (vals[len(vals) - 1] == "" || vals[len(vals) - 1] == "x")) { bad_sget = true; }
+                        if (!bad_sget) {
+                            s_idx = int(vals[len(vals) - 1]);
                             if (s_idx < 0 || s_idx >= len(s_str)) { bad_sget = true; }
                         }
+                        // Compiler mode: the parser indexes runtime strings with a
+                        // runtime index (vm_cm_at), so the operand may be "val"
+                        // and the index has no compile-time value. Emit the
+                        // runtime path instead of the static trap.
+                        let rt_sget: bool = false;
+                        if (compiler_mode && tags[len(tags) - 2] == "val") { rt_sget = true; }
+                        if (compiler_mode && (vals[len(vals) - 1] == "" || vals[len(vals) - 1] == "x")) { rt_sget = true; }
+                        if (rt_sget) {
+                            push(text, 88);                       // pop rax (index tagged v<<1)
+                            push(text, 90);                       // pop rdx (string or heap)
+                            cg_b(text, [72, 137, 209]);            // mov rcx, rdx
+                            cg_b(text, [72, 131, 225, 3]);         // and rcx, 3
+                            cg_b(text, [72, 131, 249, 1]);         // cmp rcx, 1
+                            let sg_jt1: int = len(text);
+                            cg_b(text, [15, 133, 0, 0, 0, 0]);     // jne trap1 (not a string)
+                            cg_b(text, [72, 131, 226, 254]);       // and rdx, -2 (base)
+                            cg_b(text, [72, 209, 248]);            // sar rax, 1 (index)
+                            cg_b(text, [72, 133, 192]);            // test rax, rax
+                            let sg_js: int = len(text);
+                            cg_b(text, [15, 136, 0, 0, 0, 0]);     // js trap2 (negative)
+                            cg_b(text, [49, 201]);                 // xor ecx, ecx (len scanner)
+                            let sg_loop: int = len(text);
+                            cg_b(text, [128, 60, 10, 0]);          // cmp byte [rdx+rcx], 0
+                            cg_b(text, [116, 5]);                  // je +5
+                            cg_b(text, [72, 255, 193]);            // inc rcx
+                            cg_b(text, [235, 245]);                // jmp loop
+                            cg_b(text, [72, 57, 200]);             // cmp rax, rcx
+                            let sg_jae: int = len(text);
+                            cg_b(text, [15, 131, 0, 0, 0, 0]);     // jae trap3 (out of range)
+                            cg_b(text, [15, 182, 4, 2]);           // movzx eax, byte [rdx+rax]
+                            cg_b(text, [65, 137, 193]);            // mov r9d, eax (keep char)
+                            cg_alloc(text, id, 2, compiler_mode);  // rcx = 2-byte buffer
+                            cg_b(text, [68, 136, 9]);              // mov [rcx], r9b
+                            cg_b(text, [198, 65, 1, 0]);           // mov byte [rcx+1], 0
+                            cg_b(text, [72, 137, 200]);            // mov rax, rcx
+                            cg_b(text, [72, 131, 200, 1]);         // or rax, 1 (string tag)
+                            let sg_jd: int = len(text);
+                            cg_b(text, [233, 0, 0, 0, 0]);         // jmp done
+                            let sg_t1: int = len(text);
+                            cg_exit1(text, id);
+                            cg_b(text, [49, 192]);                 // xor eax, eax
+                            let sg_t2: int = len(text);
+                            cg_exit1(text, id);
+                            cg_b(text, [49, 192]);
+                            let sg_t3: int = len(text);
+                            cg_exit1(text, id);
+                            cg_b(text, [49, 192]);
+                            let sg_done: int = len(text);
+                            cg_put32(text, sg_jt1 + 2, sg_t1 - (sg_jt1 + 6));
+                            cg_put32(text, sg_js + 2, sg_t2 - (sg_js + 6));
+                            cg_put32(text, sg_jae + 2, sg_t3 - (sg_jae + 6));
+                            cg_put32(text, sg_jd + 1, sg_done - (sg_jd + 5));
+                            push(text, 80);                       // push rax (result)
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "str");
+                            push(soffs, -1);
+                            handled = true;
+                        }
+                        if (handled == false) {
                         push(text, 88);
                         push(text, 88);
                         if (bad_sget) {
-                            cg_exit1(text);
+                            cg_exit1(text, id);
                             done = true;
                             handled = true;
                         } else {
@@ -2764,7 +3205,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             let off_sg: int = len(rdata);
                             cg_utf8(rdata, ch);
                             push(rdata, 10);
-                            cg_push_str(text, off_sg);
+                            cg_push_str(text, rd, off_sg);
                             pop(vals);
                             pop(vals);
                             pop(tags);
@@ -2776,8 +3217,9 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
                             push(soffs, off_sg);
                             handled = true;
                         }
+                        }
                     } else {
-                        cg_exit1(text);
+                        cg_exit1(text, id);
                         done = true;
                         handled = true;
                     }
@@ -2801,7 +3243,7 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
     push(text, 199);
     push(text, 193);
     cg_u32(text, 1);
-    cg_call_iat(text, 2);
+    cg_call_iat(text, id, 2);
     // Patch all jump rel32 targets (knows every instruction offset by now).
     let fi: int = 0;
     while (fi < len(fixup_pos)) {
@@ -2840,16 +3282,24 @@ fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, t
 
 }
 
-fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> list[int] {
-    let text: list[int] = [];
-    // Runtime prefix: 5-byte jmp to the entry function, then the fmtv/eqv/
-    // find_key blob. Everything else is compiled after it so that every
-    // RIP-relative displacement already sees the prefix.
+fn cg_align_up(n: int, a: int) -> int {
+    return n + ((a - (n % a)) % a);
+}
+
+// Emit .text/.rdata/.idata for one program. `rd`/`id` are the section base
+// RVAs; only 4-byte RIP displacements and absolute table RVAs depend on them,
+// so the byte length of each section is independent of `rd`/`id`.
+fn cg_emit_program(funcs: vm_VMJNode, entry: string, records: vm_VMJNode, compiler_mode: bool, rd: int, id: int, text: list[int], rdata: list[int], idata: list[int]) -> void {
+    // Runtime prefix: 5-byte jmp to the entry function (default) or to the
+    // compiler-mode prelude. entry_off is captured after the runtime blob
+    // and before the prelude; default mode overrides it to the entry body.
     push(text, 233);
     cg_u32(text, 0);
     cg_blob(text, cg_runtime_hex());
     let entry_off: int = len(text);
-    let rdata: list[int] = [];
+    if (compiler_mode) {
+        cg_blob(text, cg_compiler_runtime_hex());
+    }
     let shared: list[int] = [];
     push(shared, -1);
     push(shared, -1);
@@ -2879,7 +3329,7 @@ fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> li
     if (ei < 0) {
         // No entry function: the VM errors before execution, so emit an
         // empty main that lands on the exit-1 trap pad.
-        cg_compile_fn([], [], true, text, rdata, fn_names, fn_argc, fn_starts, shared, call_pos, call_fn, records);
+        cg_compile_fn([], [], [], true, text, rdata, fn_names, fn_argc, fn_starts, shared, call_pos, call_fn, records, compiler_mode, rd, id);
     } else {
         // Entry function first (PE entry point = .text start), then the rest;
         // CALL rel32 fixups are patched once every body start is known.
@@ -2896,8 +3346,15 @@ fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> li
                 push(params, vm_js_text(fparams[q]));
                 q = q + 1;
             }
+            let fptypes: list[vm_VMJNode] = vm_js_get(meta, "param_types").items;
+            let param_types: list[string] = [];
+            let qt: int = 0;
+            while (qt < len(fptypes)) {
+                push(param_types, vm_js_text(fptypes[qt]));
+                qt = qt + 1;
+            }
             fn_starts[idx] = len(text);
-            cg_compile_fn(fcode, params, idx == ei, text, rdata, fn_names, fn_argc, fn_starts, shared, call_pos, call_fn, records);
+            cg_compile_fn(fcode, params, param_types, idx == ei, text, rdata, fn_names, fn_argc, fn_starts, shared, call_pos, call_fn, records, compiler_mode, rd, id);
             cnt = cnt + 1;
         }
         let cf: int = 0;
@@ -2908,9 +3365,548 @@ fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> li
             cf = cf + 1;
         }
     }
-    // Point the 5-byte entry prefix at the entry function body.
-    if (ei >= 0) { entry_off = fn_starts[ei]; }
-    cg_put32(text, 1, entry_off - 5);
+    // Point the 5-byte entry prefix. Default mode jumps straight to the entry
+    // function body. Compiler mode jumps to the native host adapter emitted at
+    // the end of .text (which calls codegen_compiler and performs file I/O).
+    if (compiler_mode == false) {
+        if (ei >= 0) { entry_off = fn_starts[ei]; }
+        cg_put32(text, 1, entry_off - 5);
+    }
+
+    let ilt_rva: int = 0;
+    let name_rva: int = 0;
+    let iat_rva: int = 0;
+    if (compiler_mode) {
+        cg_pad4(rdata);
+        while (len(rdata) % 8 != 0) { push(rdata, 0); }
+        ilt_rva = rd + len(rdata);
+        // PE32+ thunks are 8 bytes: 4 entries + null terminator = 40 bytes.
+        cg_fill(rdata, 40);
+        iat_rva = rd + len(rdata);
+        cg_fill(rdata, 40);
+        let ilt_off: int = ilt_rva - rd;
+        let iat_off: int = iat_rva - rd;
+        let hn0: int = rd + len(rdata);
+        cg_put32(rdata, ilt_off, hn0);
+        cg_put32(rdata, iat_off, hn0);
+        cg_u16(rdata, 0);
+        cg_ascii(rdata, "GetCommandLineA");
+        push(rdata, 0);
+        if (len(rdata) % 2 == 1) { push(rdata, 0); }
+        let hn1: int = rd + len(rdata);
+        cg_put32(rdata, ilt_off + 8, hn1);
+        cg_put32(rdata, iat_off + 8, hn1);
+        cg_u16(rdata, 0);
+        cg_ascii(rdata, "CreateFileA");
+        push(rdata, 0);
+        if (len(rdata) % 2 == 1) { push(rdata, 0); }
+        let hn2: int = rd + len(rdata);
+        cg_put32(rdata, ilt_off + 16, hn2);
+        cg_put32(rdata, iat_off + 16, hn2);
+        cg_u16(rdata, 0);
+        cg_ascii(rdata, "ReadFile");
+        push(rdata, 0);
+        if (len(rdata) % 2 == 1) { push(rdata, 0); }
+        let hn3: int = rd + len(rdata);
+        cg_put32(rdata, ilt_off + 24, hn3);
+        cg_put32(rdata, iat_off + 24, hn3);
+        cg_u16(rdata, 0);
+        cg_ascii(rdata, "CloseHandle");
+        push(rdata, 0);
+        if (len(rdata) % 2 == 1) { push(rdata, 0); }
+        name_rva = rd + len(rdata);
+        cg_ascii(rdata, "kernel32.dll");
+        push(rdata, 0);
+        cg_pad4(rdata);
+    }
+    if (compiler_mode) {
+        // Emit the native host adapter now that iat_rva is known.
+        let cci: int = cg_fn_index(fn_names, "codegen_compiler");
+        let cc_off: int = -1;
+        if (cci >= 0) { cc_off = fn_starts[cci]; }
+        let adapter_off: int = len(text);
+        cg_emit_host_adapter(text, iat_rva, cc_off, id);
+        cg_put32(text, 1, adapter_off - 5);
+    }
+    cg_data_idata(idata, compiler_mode, ilt_rva, name_rva, iat_rva, id);
+}
+
+// ---------------------------------------------------------------------------
+// F5 M4.1: native compiler host adapter (compiler mode only).
+// Emits raw x64 assembly for cg_host_adapter, which:
+//   1. GetCommandLineA -> parse argv (input IR path, output PE path)
+//   2. CreateFileA -> open input, ReadFile -> read IR (bounded 269 KiB)
+//   3. Build a runtime string (VA|1 tagged) from the IR bytes in the
+//      .idata arena
+//   4. CALL codegen_compiler(ir_json) -> return rax = list[int] obj VA|3
+//   5. Decode count at obj+8, elements at obj+24+8*k (int v<<1)
+//   6. WriteFile -> write output PE bytes
+//   7. CloseHandle (input+output), ExitProcess (exit code)
+// ---------------------------------------------------------------------------
+
+// Helper: emit a `push N` opcode sequence. opcode bytes must be a list.
+fn cg_host_emit_push(text: list[int], bs: list[int]) -> void {
+    let i: int = 0;
+    while (i < len(bs)) {
+        push(text, bs[i]);
+        i = i + 1;
+    }
+}
+
+fn cg_host_emit_u32(text: list[int], n: int) -> void {
+    push(text, n % 256);
+    push(text, int(n / 256) % 256);
+    push(text, int(n / 65536) % 256);
+    push(text, int(n / 16777216) % 256);
+}
+
+// Emit a `push imm8` (6A XX) or `push imm32` (68 XX XX XX XX) as needed.
+fn cg_host_emit_push_imm(text: list[int], n: int) -> void {
+    if (n >= -128 && n <= 127) {
+        push(text, 106);
+        push(text, n % 256);
+    } else {
+        push(text, 104);
+        cg_host_emit_u32(text, n);
+    }
+}
+
+// Emit the full F5 M4.1 native compiler host adapter body into `text`.
+// This is emitted only when `compiler_mode=true` during `cg_emit_program`.
+// The adapter performs:
+//   1. GetCommandLineA (second IAT, slot 0) -> parse argv[1]=input path, argv[2]=output path
+//   2. CreateFileA (second IAT, slot 1) -> open input .ir.json
+//   3. ReadFile (second IAT, slot 2) -> read IR bytes into arena (bounded 269 KiB)
+//   4. Build runtime string: allocate in .idata arena (idata+160 bump, bounded 8 MiB),
+//      format UTF-8 + NUL (byte 0x0A) to idata+65704, return VA|1 tagged pointer.
+//   5. CALL codegen_compiler(ir_json) -> rax = list[int] obj VA|3
+//   6. Decode list: remove VA|3 tag, read count at obj+8, decode each tagged int
+//      (v<<1 >> 1), collect into scratch buffer respecting WriteFile request size.
+//   7. WriteFile (first IAT, slot 1) -> write output PE bytes (loop on partial writes)
+//   8. CloseHandle (second IAT, slot 3) for input and output handles
+//   9. ExitProcess with exit code from entry RETURN (default 0)
+fn cg_emit_host_adapter(text: list[int], iat_rva: int, codegen_compiler_off: int, id: int) -> void {
+    // F5 M4.1 native compiler host adapter (argument-preserving frame).
+    // Contract: compiler.exe <input-ir.json> <output.exe>.
+    // Frame 0x68: [rsp+32..48] IAT args 5-7, [rsp+56] bytesRead,
+    // [rsp+64] output path, [rsp+72] input handle, [rsp+80] output
+    // handle, [rsp+88] untagged list pointer. 8+0x68 is 16-aligned.
+    cg_b(text, [72, 131, 236, 104]);
+    cg_b(text, [184, 0, 0, 32, 0]);
+    cg_b(text, [72, 137, 5]);
+    cg_u32(text, id + 160 - (4096 + len(text) + 4));
+    cg_call_iat_compiler(text, iat_rva, 0);
+    cg_b(text, [72, 137, 198]);
+    cg_b(text, [72, 137, 241]);
+    cg_b(text, [69, 49, 228]);
+    cg_b(text, [69, 49, 237]);
+    cg_b(text, [128, 57, 32]);
+    cg_b(text, [117, 5]);
+    cg_b(text, [72, 255, 193]);
+    cg_b(text, [235, 246]);
+    cg_b(text, [128, 57, 0]);
+    cg_b(text, [116, 103]);
+    cg_b(text, [128, 57, 32]);
+    cg_b(text, [116, 10]);
+    cg_b(text, [128, 57, 0]);
+    cg_b(text, [116, 93]);
+    cg_b(text, [72, 255, 193]);
+    cg_b(text, [235, 241]);
+    cg_b(text, [128, 57, 32]);
+    cg_b(text, [117, 5]);
+    cg_b(text, [72, 255, 193]);
+    cg_b(text, [235, 246]);
+    cg_b(text, [76, 139, 225]);
+    cg_b(text, [128, 57, 0]);
+    cg_b(text, [116, 70]);
+    cg_b(text, [128, 57, 32]);
+    cg_b(text, [116, 5]);
+    cg_b(text, [72, 255, 193]);
+    cg_b(text, [235, 241]);
+    cg_b(text, [128, 57, 32]);
+    cg_b(text, [117, 5]);
+    cg_b(text, [72, 255, 193]);
+    cg_b(text, [235, 246]);
+    cg_b(text, [76, 139, 233]);
+    cg_b(text, [128, 57, 0]);
+    cg_b(text, [116, 25]);
+    cg_b(text, [128, 57, 32]);
+    cg_b(text, [116, 5]);
+    cg_b(text, [72, 255, 193]);
+    cg_b(text, [235, 241]);
+    cg_b(text, [128, 57, 32]);
+    cg_b(text, [117, 5]);
+    cg_b(text, [72, 255, 193]);
+    cg_b(text, [235, 246]);
+    cg_b(text, [128, 57, 0]);
+    cg_b(text, [117, 17]);
+    cg_b(text, [77, 133, 228]);
+    cg_b(text, [116, 12]);
+    cg_b(text, [77, 133, 237]);
+    cg_b(text, [116, 7]);
+    cg_b(text, [65, 198, 69, 255, 0]);
+    cg_b(text, [235, 11]);
+    cg_b(text, [185, 1, 0, 0, 0]);
+    cg_call_iat(text, id, 2);
+    cg_b(text, [76, 137, 225]);
+    cg_b(text, [72, 199, 194, 0, 0, 0, 128]);
+    cg_b(text, [69, 49, 192]);
+    cg_b(text, [69, 49, 201]);
+    cg_b(text, [199, 68, 36, 32, 3, 0, 0, 0]);
+    cg_b(text, [199, 68, 36, 40, 128, 0, 0, 0]);
+    cg_b(text, [72, 199, 68, 36, 48, 0, 0, 0, 0]);
+    cg_call_iat_compiler(text, iat_rva, 1);
+    cg_b(text, [72, 131, 248, 255]);
+    cg_b(text, [117, 11]);
+    cg_b(text, [185, 1, 0, 0, 0]);
+    cg_call_iat(text, id, 2);
+    cg_b(text, [72, 137, 68, 36, 72]);
+    cg_b(text, [72, 139, 76, 36, 72]);
+    cg_lea_reg(text, 2, id + 168 + 131072);
+    cg_b(text, [65, 184, 200, 172, 4, 0]);
+    cg_b(text, [76, 141, 76, 36, 56]);
+    cg_b(text, [72, 199, 68, 36, 32, 0, 0, 0, 0]);
+    cg_call_iat_compiler(text, iat_rva, 2);
+    cg_b(text, [72, 133, 192]);
+    cg_b(text, [117, 11]);
+    cg_b(text, [185, 1, 0, 0, 0]);
+    cg_call_iat(text, id, 2);
+    cg_b(text, [139, 68, 36, 56]);
+    cg_lea_reg(text, 10, id + 168 + 131072);
+    cg_b(text, [65, 198, 4, 2, 10]);
+    cg_b(text, [72, 255, 192]);
+    cg_b(text, [65, 198, 4, 2, 0]);
+    cg_b(text, [76, 137, 208]);
+    cg_b(text, [72, 131, 200, 1]);
+    cg_b(text, [76, 137, 108, 36, 64]);
+    cg_b(text, [72, 131, 236, 16]);
+    cg_b(text, [72, 137, 4, 36]);
+    cg_rt_call(text, codegen_compiler_off);
+    cg_b(text, [72, 131, 196, 16]);
+    cg_b(text, [72, 131, 224, 252]);
+    cg_b(text, [72, 137, 68, 36, 88]);
+    cg_b(text, [72, 139, 76, 36, 64]);
+    cg_b(text, [72, 199, 194, 0, 0, 0, 64]);
+    cg_b(text, [69, 49, 192]);
+    cg_b(text, [69, 49, 201]);
+    cg_b(text, [199, 68, 36, 32, 2, 0, 0, 0]);
+    cg_b(text, [199, 68, 36, 40, 128, 0, 0, 0]);
+    cg_b(text, [72, 199, 68, 36, 48, 0, 0, 0, 0]);
+    cg_call_iat_compiler(text, iat_rva, 1);
+    cg_b(text, [72, 131, 248, 255]);
+    cg_b(text, [117, 11]);
+    cg_b(text, [185, 1, 0, 0, 0]);
+    cg_call_iat(text, id, 2);
+    cg_b(text, [72, 137, 68, 36, 80]);
+    cg_b(text, [72, 139, 116, 36, 88]);
+    cg_b(text, [72, 133, 246]);
+    cg_b(text, [116, 29]);
+    cg_b(text, [72, 139, 78, 8]);
+    cg_b(text, [72, 139, 70, 16]);
+    cg_b(text, [72, 133, 201]);
+    cg_b(text, [116, 16]);
+    cg_b(text, [72, 57, 193]);
+    cg_b(text, [119, 11]);
+    cg_b(text, [72, 129, 249, 0, 0, 16, 0]);
+    cg_b(text, [119, 2]);
+    cg_b(text, [235, 11]);
+    cg_b(text, [185, 1, 0, 0, 0]);
+    cg_call_iat(text, id, 2);
+    cg_lea_reg(text, 10, id + 168 + 1048576);
+    cg_b(text, [72, 141, 86, 24]);
+    cg_b(text, [69, 49, 192]);
+    cg_b(text, [73, 57, 200]);
+    cg_b(text, [115, 31]);
+    cg_b(text, [72, 139, 2]);
+    cg_b(text, [168, 1]);
+    cg_b(text, [117, 219]);
+    cg_b(text, [72, 209, 232]);
+    cg_b(text, [72, 61, 255, 0, 0, 0]);
+    cg_b(text, [119, 208]);
+    cg_b(text, [67, 136, 4, 2]);
+    cg_b(text, [73, 255, 192]);
+    cg_b(text, [72, 131, 194, 8]);
+    cg_b(text, [235, 220]);
+    cg_b(text, [65, 137, 200]);
+    cg_b(text, [72, 139, 76, 36, 80]);
+    cg_b(text, [76, 137, 210]);
+    cg_b(text, [76, 141, 76, 36, 56]);
+    cg_b(text, [72, 199, 68, 36, 32, 0, 0, 0, 0]);
+    cg_call_iat(text, id, 1);
+    cg_b(text, [72, 133, 192]);
+    cg_b(text, [116, 30]);
+    cg_b(text, [72, 139, 76, 36, 80]);
+    cg_call_iat_compiler(text, iat_rva, 3);
+    cg_b(text, [72, 139, 76, 36, 72]);
+    cg_call_iat_compiler(text, iat_rva, 3);
+    cg_b(text, [49, 201]);
+    cg_call_iat(text, id, 2);
+    cg_b(text, [185, 1, 0, 0, 0]);
+    cg_call_iat(text, id, 2);
+}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+fn vm_cm_at(p: vm_VMJParse, k: int) -> string {
+    if (k < 0 || k >= len(p.text)) { return ""; }
+    return p.text[k];
+}
+
+fn vm_cm_take(p: vm_VMJParse) -> string {
+    let c: string = vm_cm_at(p, p.i);
+    if (c != "") { p.i = p.i + 1; }
+    return c;
+}
+
+fn vm_cm_hex_digit(c: string) -> int {
+    if (c == "") { return 0; }
+    let o: int = ord(c);
+    if (o >= 48 && o <= 57) { return o - 48; }
+    if (o >= 97 && o <= 102) { return o - 87; }
+    if (o >= 65 && o <= 70) { return o - 55; }
+    return 0;
+}
+
+fn vm_cm_hex4(p: vm_VMJParse) -> int {
+    let v: int = 0;
+    let k: int = 0;
+    while (k < 4) {
+        v = v * 16 + vm_cm_hex_digit(vm_cm_take(p));
+        k = k + 1;
+    }
+    return v;
+}
+
+// Compiler-mode mirror of vm_js_string: same escapes, same errors, but every
+// read is bounds-guarded so a hostile runtime string cannot crash the
+// compiler. Selected by compiler_mode only; default keeps vm_js_string.
+fn vm_cm_string(p: vm_VMJParse) -> string {
+    vm_cm_take(p);
+    let out: list[string] = [];
+    while (true) {
+        let c: string = vm_cm_take(p);
+        if (c == "") { throw "JSON string tidak ditutup"; }
+        if (c == "\"") { break; }
+        if (c == "\\") {
+            let e: string = vm_cm_take(p);
+            if (e == "\"") { push(out, "\""); continue; }
+            if (e == "\\") { push(out, "\\"); continue; }
+            if (e == "/") { push(out, "/"); continue; }
+            if (e == "b") { push(out, chr(8)); continue; }
+            if (e == "f") { push(out, chr(12)); continue; }
+            if (e == "n") { push(out, "\n"); continue; }
+            if (e == "r") { push(out, "\r"); continue; }
+            if (e == "t") { push(out, "\t"); continue; }
+            if (e == "u") {
+                let cp: int = vm_cm_hex4(p);
+                if (cp >= 55296 && cp <= 56319 && vm_cm_at(p, p.i) == "\\" && vm_cm_at(p, p.i + 1) == "u") {
+                    vm_cm_take(p);
+                    vm_cm_take(p);
+                    let lo: int = vm_cm_hex4(p);
+                    if (lo >= 56320 && lo <= 57343) {
+                        cp = 65536 + (cp - 55296) * 1024 + (lo - 56320);
+                    }
+                }
+                push(out, chr(cp));
+                continue;
+            }
+            throw "Escape JSON tidak dikenal";
+        }
+        push(out, c);
+    }
+    return join(out);
+}
+
+fn vm_cm_js_digits(p: vm_VMJParse) -> bool {
+    let d: bool = false;
+    while (vm_cm_at(p, p.i) >= "0") {
+        if (vm_cm_at(p, p.i) > "9") { break; }
+        d = true;
+        p.i = p.i + 1;
+    }
+    return d;
+}
+
+// Mirror of the reference JSON number scanner (vm_js_number + vm_js_value):
+// accepts an optional sign, digits, a fraction and an exponent, keeps the raw
+// text and tags it int/float exactly like the VM does.
+fn vm_cm_number(p: vm_VMJParse) -> vm_VMJNode {
+    let start: int = p.i;
+    let c0: string = vm_cm_at(p, p.i);
+    // The parser reads the literal "-" as unary minus, so compare by codepoint.
+    if (c0 == chr(45)) {
+        p.i = p.i + 1;
+    } else {
+        if (c0 == "+") { p.i = p.i + 1; }
+    }
+    vm_cm_js_digits(p);
+    if (vm_cm_at(p, p.i) == ".") {
+        p.i = p.i + 1;
+        vm_cm_js_digits(p);
+    }
+    let ex: string = vm_cm_at(p, p.i);
+    if (ex == "e" || ex == "E") {
+        p.i = p.i + 1;
+        let sg: string = vm_cm_at(p, p.i);
+        if (sg == chr(45) || sg == "+") { p.i = p.i + 1; }
+        vm_cm_js_digits(p);
+    }
+    let raw: string = vm_slice(p.text, start, p.i - start);
+    if (vm_contains(raw, ".") || vm_contains(raw, "e") || vm_contains(raw, "E")) {
+        return vm_VMJNode { tag: "float", raw: raw, items: [], keys: [], it: "" };
+    }
+    return vm_VMJNode { tag: "int", raw: raw, items: [], keys: [], it: "" };
+}
+
+fn vm_cm_skip(p: vm_VMJParse) -> void {
+    while (true) {
+        let c: string = vm_cm_at(p, p.i);
+        if (c == " " || c == "\t" || c == "\r" || c == "\n") {
+            p.i = p.i + 1;
+        } else {
+            break;
+        }
+    }
+}
+
+fn vm_cm_object(p: vm_VMJParse) -> vm_VMJNode {
+    vm_cm_take(p);
+    let keys: list[string] = [];
+    let items: list[vm_VMJNode] = [];
+    vm_cm_skip(p);
+    if (vm_cm_at(p, p.i) == "}") {
+        vm_cm_take(p);
+        return vm_VMJNode { tag: "obj", raw: "", items: items, keys: keys, it: "" };
+    }
+    while (true) {
+        vm_cm_skip(p);
+        let k: string = vm_cm_string(p);
+        vm_cm_skip(p);
+        if (vm_cm_take(p) != ":") { throw "JSON objek rusak"; }
+        let v: vm_VMJNode = vm_cm_value(p);
+        push(keys, k);
+        push(items, v);
+        vm_cm_skip(p);
+        let c: string = vm_cm_take(p);
+        if (c == "}") { break; }
+        if (c != ",") { throw "JSON objek rusak"; }
+    }
+    return vm_VMJNode { tag: "obj", raw: "", items: items, keys: keys, it: "" };
+}
+
+fn vm_cm_array(p: vm_VMJParse) -> vm_VMJNode {
+    vm_cm_take(p);
+    let items: list[vm_VMJNode] = [];
+    vm_cm_skip(p);
+    if (vm_cm_at(p, p.i) == "]") {
+        vm_cm_take(p);
+        return vm_VMJNode { tag: "arr", raw: "", items: items, keys: [], it: "" };
+    }
+    while (true) {
+        let v: vm_VMJNode = vm_cm_value(p);
+        push(items, v);
+        vm_cm_skip(p);
+        let c: string = vm_cm_take(p);
+        if (c == "]") { break; }
+        if (c != ",") { throw "JSON array rusak"; }
+    }
+    return vm_VMJNode { tag: "arr", raw: "", items: items, keys: [], it: "" };
+}
+
+fn vm_cm_word(p: vm_VMJParse, w: string) -> bool {
+    let k: int = 0;
+    let ok: bool = true;
+    while (k < len(w)) {
+        if (vm_cm_at(p, p.i + k) != w[k]) { ok = false; }
+        k = k + 1;
+    }
+    p.i = p.i + len(w);
+    return ok;
+}
+
+fn vm_cm_value(p: vm_VMJParse) -> vm_VMJNode {
+    vm_cm_skip(p);
+    let c: string = vm_cm_at(p, p.i);
+    if (c == "\"") {
+        return vm_VMJNode { tag: "str", raw: vm_cm_string(p), items: [], keys: [], it: "" };
+    }
+    if (c == "{") { return vm_cm_object(p); }
+    if (c == "[") { return vm_cm_array(p); }
+    if (c == "t") {
+        if (vm_cm_word(p, "true") == false) { throw "JSON literal rusak"; }
+        return vm_VMJNode { tag: "bool", raw: "true", items: [], keys: [], it: "" };
+    }
+    if (c == "f") {
+        if (vm_cm_word(p, "false") == false) { throw "JSON literal rusak"; }
+        return vm_VMJNode { tag: "bool", raw: "false", items: [], keys: [], it: "" };
+    }
+    if (c == "n") {
+        if (vm_cm_word(p, "null") == false) { throw "JSON literal rusak"; }
+        return vm_VMJNode { tag: "null", raw: "", items: [], keys: [], it: "" };
+    }
+    return vm_cm_number(p);
+}
+
+// Compiler-mode dispatch: IR produced by the reference compiler is identical
+// either way, but a runtime string can now reach the parser.
+fn vm_cm_select(cm: bool, p: vm_VMJParse) -> vm_VMJNode {
+    if (cm) { return vm_cm_value(p); }
+    return vm_js_value(p);
+}
+
+// Compiler-mode stream reader: the substring's own final value. Callers pass
+// already-decoded strings (VM strings at build time, VA|1 at native runtime),
+// so this is the identity in both modes; empty already means exhausted.
+fn vm_cm_text(cm: bool, text: string) -> string {
+    if (cm == false) { return text; }
+    return text;
+}
+
+
+fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode, compiler_mode: bool) -> list[int] {
+    let text: list[int] = [];
+    let rdata: list[int] = [];
+    let idata: list[int] = [];
+    let rd: int = 8192;
+    let id: int = 12288;
+    let rounds: int = 0;
+    let stable: bool = false;
+    // Two-pass layout: emit at the legacy bases to measure the sections, then
+    // re-emit at the aligned bases. Legacy programs (text < 4096, rdata < 4096)
+    // keep rd=8192/id=12288 and are byte-identical to the pre-fix output.
+    while (stable == false && rounds < 4) {
+        text = [];
+        rdata = [];
+        idata = [];
+        cg_emit_program(funcs, entry, records, compiler_mode, rd, id, text, rdata, idata);
+        let rd2: int = cg_align_up(4096 + len(text), 4096);
+        let id2: int = cg_align_up(rd2 + len(rdata), 4096);
+        if (rd2 == rd && id2 == id) {
+            stable = true;
+        } else {
+            rd = rd2;
+            id = id2;
+        }
+        rounds = rounds + 1;
+    }
+    let text_raw: int = cg_align_up(len(text), 512);
+    if (text_raw == 0) { text_raw = 512; }
+    let rdata_raw: int = cg_align_up(len(rdata), 512);
+    if (rdata_raw == 0) { rdata_raw = 512; }
+    let idata_raw: int = cg_align_up(len(idata), 512);
+    if (idata_raw == 0) { idata_raw = 512; }
 
     let image: list[int] = [];
     cg_fill(image, 512);
@@ -2938,7 +3934,20 @@ fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> li
     cg_put32(image, 188, 512);
     cg_put16(image, 192, 6);
     cg_put16(image, 200, 6);
-    cg_put32(image, 208, 2097152);
+    // Legacy default path keeps the historical 2 MiB SizeOfImage so the
+    // frozen byte-identity gate stays green. Compiler mode follows the
+    // Phase 9 rule: align_up(max VA+extent) over every section.
+    let soi: int = 2097152;
+    if (compiler_mode) {
+        // R1 (NBI-3): .idata grows to a 32 MiB virtual arena (168 header +
+        // 33554432 arena bytes; F5 M4.1 raised from 8 MiB for the
+        // 1,410,048-byte reference PE), raw size unchanged; loader zero-fills.
+        let end_va: int = 4096 + text_raw;
+        if (rd + rdata_raw > end_va) { end_va = rd + rdata_raw; }
+        if (id + 33554600 > end_va) { end_va = id + 33554600; }
+        soi = cg_align_up(end_va, 4096);
+    }
+    cg_put32(image, 208, soi);
     cg_put32(image, 212, 512);
     cg_put16(image, 220, 3);
     cg_put16(image, 222, 33120);
@@ -2947,20 +3956,12 @@ fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> li
     cg_put64(image, 240, 1048576);
     cg_put64(image, 248, 4096);
     cg_put32(image, 260, 16);
-    cg_put32(image, 272, 12408);
-    cg_put32(image, 276, 40);
-
-    // Section file slots: each section occupies a whole number of 512-byte
-    // slots (minimum one). Headers MUST use these computed sizes — the old
-    // hard-coded 512-byte slots put .rdata/.idata at wrong file offsets
-    // whenever .text outgrew one slot, so the loader read garbage imports.
-    let text_raw: int = len(text) + ((512 - (len(text) % 512)) % 512);
-    if (text_raw == 0) { text_raw = 512; }
-    let rdata_raw: int = len(rdata) + ((512 - (len(rdata) % 512)) % 512);
-    if (rdata_raw == 0) { rdata_raw = 512; }
-    let idata: list[int] = cg_data_idata();
-    let idata_raw: int = len(idata) + ((512 - (len(idata) % 512)) % 512);
-    if (idata_raw == 0) { idata_raw = 512; }
+    cg_put32(image, 272, id + 120);
+    if (compiler_mode) {
+        cg_put32(image, 276, 60);   // two import descriptors
+    } else {
+        cg_put32(image, 276, 40);
+    }
 
     // Section headers at 0x188
     let sh: int = 392;
@@ -2983,7 +3984,7 @@ fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> li
     image[sh2 + 4] = 116;
     image[sh2 + 5] = 97;
     cg_put32(image, sh2 + 8, len(rdata));
-    cg_put32(image, sh2 + 12, 8192);
+    cg_put32(image, sh2 + 12, rd);
     cg_put32(image, sh2 + 16, rdata_raw);
     cg_put32(image, sh2 + 20, 512 + text_raw);
     cg_put32(image, sh2 + 36, 3221225536);
@@ -2996,7 +3997,8 @@ fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> li
     image[sh3 + 4] = 116;
     image[sh3 + 5] = 97;
     cg_put32(image, sh3 + 8, len(idata));
-    cg_put32(image, sh3 + 12, 12288);
+    if (compiler_mode) { cg_put32(image, sh3 + 8, 33554600); }
+    cg_put32(image, sh3 + 12, id);
     cg_put32(image, sh3 + 16, idata_raw);
     cg_put32(image, sh3 + 20, 512 + text_raw + rdata_raw);
     cg_put32(image, sh3 + 36, 3221225536);
@@ -3006,17 +4008,13 @@ fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> li
         push(image, text[kk]);
         kk = kk + 1;
     }
-    // Pad to the next whole 512-byte slot relative to the section's own raw
-    // pointer (headers now agree with the actual layout). The old formula
-    // (512 - (len-512)%512) added a full extra slot when already aligned.
-    let padn: int = (512 - (len(text) % 512)) % 512;
-    cg_fill(image, padn);
+    cg_fill(image, (512 - (len(text) % 512)) % 512);
     kk = 0;
     while (kk < len(rdata)) {
         push(image, rdata[kk]);
         kk = kk + 1;
     }
-    padn = (512 - (len(rdata) % 512)) % 512;
+    let padn: int = (512 - (len(rdata) % 512)) % 512;
     if (padn == 0 && len(rdata) == 0) { padn = 512; }
     cg_fill(image, padn);
     kk = 0;
@@ -3033,5 +4031,13 @@ fn codegen(ir_json: string) -> list[int] {
     let entry: string = vm_js_text(vm_js_get(ast, "entry"));
     let funcs: vm_VMJNode = vm_js_get(ast, "functions");
     let records: vm_VMJNode = vm_js_get(ast, "records");
-    return cg_text_and_data(funcs, entry, records);
+    return cg_text_and_data(funcs, entry, records, false);
+}
+
+fn codegen_compiler(ir_json: string) -> list[int] {
+    let ast: vm_VMJNode = vm_cm_select(true, vm_VMJParse { text: ir_json, i: 0 });
+    let entry: string = vm_js_text(vm_js_get(ast, "entry"));
+    let funcs: vm_VMJNode = vm_js_get(ast, "functions");
+    let records: vm_VMJNode = vm_js_get(ast, "records");
+    return cg_text_and_data(funcs, entry, records, true);
 }

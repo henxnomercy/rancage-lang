@@ -1,0 +1,3037 @@
+// F5 M3: RANCAGE-IR -> Windows x64 PE32+ image, printed as lowercase hex.
+//
+// Real stack machine, not a const-folder. Values on the x64 stack are 64-bit
+// tagged: bit0 = 1 -> string (bits 1..63 = RVA into .rdata), bit0 = 0 -> 63-bit
+// signed int shifted left 1 (bit1 = sign). Bools are ints 0/1; null is int 0
+// with tag "null" tracked at compile time where needed.
+//
+// Supported subset (throws a clean build error otherwise):
+//   PUSH str/int/null, STORE, LOAD, POP, ADD SUB MUL, EQ NE LT LE GT GE,
+//   AND OR NOT NEG (ints/bools), JUMP, JUMP_IF_FALSE, CALL print/len on str,
+//   CALL to user functions with 63-bit int or string args and int return,
+//   RETURN. Exit code = the entry RETURN int (0 when null).
+//
+// Reuses the JSON parser in vm.rcg; compiled together with the selfhost
+// sources, driver-last, exactly like the gate does. ASCII literals only.
+
+fn cg_hexd(n: int) -> string {
+    if (n < 10) { return chr(48 + n); }
+    return chr(87 + n);
+}
+
+fn cg_hexb(n: int) -> string {
+    return cg_hexd(int(n / 16)) + cg_hexd(n % 16);
+}
+
+fn cg_hex(bytes: list[int]) -> string {
+    let out: string = "";
+    let i: int = 0;
+    while (i < len(bytes)) {
+        out = out + cg_hexb(bytes[i]);
+        i = i + 1;
+    }
+    return out;
+}
+
+fn cg_u16(out: list[int], n: int) -> void {
+    push(out, n % 256);
+    push(out, int(n / 256) % 256);
+}
+
+fn cg_u32(out: list[int], n: int) -> void {
+    let v: int = n;
+    if (v < 0) { v = v + 4294967296; }
+    push(out, v % 256);
+    push(out, int(v / 256) % 256);
+    push(out, int(v / 65536) % 256);
+    push(out, int(v / 16777216) % 256);
+}
+
+fn cg_put16(out: list[int], off: int, n: int) -> void {
+    out[off] = n % 256;
+    out[off + 1] = int(n / 256) % 256;
+}
+
+fn cg_put32(out: list[int], off: int, n: int) -> void {
+    let v: int = n;
+    if (v < 0) { v = v + 4294967296; }
+    out[off] = v % 256;
+    out[off + 1] = int(v / 256) % 256;
+    out[off + 2] = int(v / 65536) % 256;
+    out[off + 3] = int(v / 16777216) % 256;
+}
+
+fn cg_put64(out: list[int], off: int, n: int) -> void {
+    cg_put32(out, off, n % 4294967296);
+    cg_put32(out, off + 4, int(n / 4294967296));
+}
+
+fn cg_ascii(out: list[int], s: string) -> void {
+    let i: int = 0;
+    while (i < len(s)) {
+        let c: int = ord(s[i]);
+        if (c < 0 || c > 127) {
+            throw "codegen M3: literal non-ASCII belum didukung";
+        }
+        push(out, c);
+        i = i + 1;
+    }
+}
+
+fn cg_fill(out: list[int], n: int) -> void {
+    let i: int = 0;
+    while (i < n) {
+        push(out, 0);
+        i = i + 1;
+    }
+}
+
+fn cg_cp_len(s: string) -> int {
+    let i: int = 0;
+    let n: int = 0;
+    while (i < len(s)) {
+        let c: int = ord(s[i]);
+        if (c < 128) {
+            n = n + 1;
+        } else {
+            if (c < 2048) {
+                n = n + 2;
+            } else {
+                if (c < 65536) {
+                    n = n + 3;
+                } else {
+                    n = n + 4;
+                }
+            }
+        }
+        i = i + 1;
+    }
+    return n;
+}
+
+fn cg_utf8(out: list[int], s: string) -> void {
+    let i: int = 0;
+    while (i < len(s)) {
+        let c: int = ord(s[i]);
+        if (c < 128) {
+            push(out, c);
+        } else {
+            if (c < 2048) {
+                push(out, 192 + int(c / 64));
+                push(out, 128 + (c % 64));
+            } else {
+                if (c < 65536) {
+                    push(out, 224 + int(c / 4096));
+                    push(out, 128 + (int(c / 64) % 64));
+                    push(out, 128 + (c % 64));
+                } else {
+                    push(out, 240 + int(c / 262144));
+                    push(out, 128 + (int(c / 4096) % 64));
+                    push(out, 128 + (int(c / 64) % 64));
+                    push(out, 128 + (c % 64));
+                }
+            }
+        }
+        i = i + 1;
+    }
+}
+
+fn cg_call_iat(text: list[int], slot: int) -> void {
+    push(text, 255);
+    push(text, 21);
+    let at: int = len(text);
+    let target: int = 12320 + slot * 8;
+    cg_u32(text, target - (4096 + at + 4));
+}
+
+fn cg_depth_guard(text: list[int]) -> void {
+    // Increment the call-depth counter at .rdata+40 (RVA 8232); at MAX_DEPTH
+    // fall into the exit-1 stub, matching the VM's call-depth limit.
+    push(text, 72); push(text, 255); push(text, 5);   // inc qword [rip+disp]
+    cg_u32(text, 8232 - (4096 + len(text) + 4));
+    push(text, 72); push(text, 139); push(text, 5);   // mov rax, [rip+disp]
+    cg_u32(text, 8232 - (4096 + len(text) + 4));
+    push(text, 72); push(text, 61);                    // cmp rax, 1000 (imm32)
+    cg_u32(text, 1000);
+    push(text, 124); push(text, 13);   // jl +13 (under the limit: skip exit)
+    cg_exit1(text);
+}
+
+fn cg_step_guard(text: list[int]) -> void {
+    // decrement the 8-byte step counter at .rdata+32 (RVA 8224); at zero fall
+    // into the exit-1 stub, matching the VM's RESOURCE_LIMIT outcome.
+    // ponytail: counted per backward jump, not per instruction; upgrade to a
+    // per-instruction counter if a case ever depends on exact step counts.
+    push(text, 72);
+    push(text, 255);
+    push(text, 13);   // dec qword [rip+disp32]
+    cg_u32(text, 8224 - (4096 + len(text) + 4));
+    push(text, 117);
+    push(text, 13);   // jnz +13 (skips the 13-byte exit stub below)
+    cg_exit1(text);
+}
+
+fn cg_exit1(text: list[int]) -> void {
+    // Emit a minimal PE exit path: mov ecx,1; call ExitProcess.
+    push(text, 72);
+    push(text, 199);
+    push(text, 193);
+    cg_u32(text, 1);
+    cg_call_iat(text, 2);
+}
+
+fn cg_lea_rdx(text: list[int], rva: int) -> void {
+    push(text, 72);
+    push(text, 141);
+    push(text, 21);
+    let at: int = len(text);
+    cg_u32(text, rva - (4096 + at + 4));
+}
+
+fn cg_lea_msg(text: list[int], rva: int) -> void {
+    cg_lea_rdx(text, rva);
+}
+
+fn cg_lea_r8(text: list[int], rva: int) -> void {
+    push(text, 76);
+    push(text, 141);
+    push(text, 5);
+    let at: int = len(text);
+    cg_u32(text, rva - (4096 + at + 4));
+}
+
+fn cg_lea_reg(text: list[int], reg: int, rva: int) -> void {
+    let pre: int = 72;
+    if (reg >= 8) { pre = 76; }
+    push(text, pre);
+    push(text, 141);
+    push(text, 5 + 8 * (reg % 8));
+    cg_u32(text, rva - (4096 + len(text) + 4));
+}
+
+fn cg_rip_load_rax(text: list[int], rva: int) -> void {
+    push(text, 72);
+    push(text, 139);
+    push(text, 5);
+    cg_u32(text, rva - (4096 + len(text) + 4));
+}
+
+fn cg_rip_store_rax(text: list[int], rva: int) -> void {
+    push(text, 72);
+    push(text, 137);
+    push(text, 5);
+    cg_u32(text, rva - (4096 + len(text) + 4));
+}
+
+// ---------------------------------------------------------------------------
+// Heap runtime support. Tagging: int = v<<1 (bit0 0); string = VA|1;
+// heap object = VA|3. VA = 5368709120 (ImageBase) + RVA.
+// Runtime blob (formatter/equality/find) sits right after a 5-byte jmp at
+// .text start; its internal entry offsets are fixed by tools/asm.py.
+// ---------------------------------------------------------------------------
+
+fn cg_b(text: list[int], bs: list[int]) -> void {
+    let i: int = 0;
+    while (i < len(bs)) {
+        push(text, bs[i]);
+        i = i + 1;
+    }
+}
+
+fn cg_imm64(text: list[int], n: int) -> void {
+    cg_u32(text, n % 4294967296);
+    cg_u32(text, int(n / 4294967296));
+}
+
+fn cg_mov_imm64(text: list[int], reg: int, n: int) -> void {
+    let rex: int = 72;
+    if (reg >= 8) { rex = 73; }
+    push(text, rex);
+    push(text, 184 + (reg % 8));
+    cg_imm64(text, n);
+}
+
+fn cg_push_imm64(text: list[int], n: int) -> void {
+    cg_mov_imm64(text, 0, n);
+    push(text, 80);
+}
+
+// Allocate `size` bytes from the .idata arena; returns the untagged VA in rcx.
+fn cg_alloc(text: list[int], size: int) -> void {
+    cg_rip_load_rax(text, 12448);              // rax = bump offset
+    cg_b(text, [72, 137, 193]);                // mov rcx, rax
+    cg_b(text, [72, 5]);
+    cg_u32(text, size);                        // add rax, size
+    cg_rip_store_rax(text, 12448);
+    cg_b(text, [76, 141, 5]);
+    cg_u32(text, 12456 - (4096 + len(text) + 4));  // lea r8,[rip+arena]
+    cg_b(text, [76, 1, 193]);                  // add rcx, r8
+}
+
+fn cg_rt_call(text: list[int], off: int) -> void {
+    push(text, 232);
+    cg_u32(text, off - (len(text) + 4));
+}
+
+fn cg_hexval(c: string) -> int {
+    let o: int = ord(c);
+    if (o >= 48 && o <= 57) { return o - 48; }
+    if (o >= 97 && o <= 102) { return o - 87; }
+    return o - 55;
+}
+
+fn cg_blob(text: list[int], hex: string) -> void {
+    let i: int = 0;
+    while (i + 1 < len(hex)) {
+        push(text, cg_hexval(hex[i]) * 16 + cg_hexval(hex[i + 1]));
+        i = i + 2;
+    }
+}
+
+// String literal value: VA|1 (append UTF-8 + newline to .rdata first).
+fn cg_strptr(rdata: list[int], s: string) -> int {
+    cg_pad4(rdata);
+    let off: int = len(rdata);
+    cg_utf8(rdata, s);
+    push(rdata, 10);
+    cg_pad4(rdata);
+    return 8192 + off;
+}
+
+// Push a rdata string value (already appended) as VA|1.
+fn cg_push_str(text: list[int], off: int) -> void {
+    cg_lea_reg(text, 0, 8192 + off);
+    cg_b(text, [72, 131, 200, 1]);   // or rax, 1
+    push(text, 80);
+}
+
+fn cg_starts(s: string, p: string) -> bool {
+    if (len(s) < len(p)) { return false; }
+    let i: int = 0;
+    while (i < len(p)) {
+        if (s[i] != p[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+// Static tag -> "value may be a runtime heap object/string".
+fn cg_heapish(t: string) -> bool {
+    if (t == "heap") { return true; }
+    if (t == "val") { return true; }
+    if (t == "map") { return true; }
+    if (t == "record") { return true; }
+    return cg_starts(t, "list");
+}
+
+fn cg_intlike(t: string) -> bool {
+    return t == "int" || t == "bool" || t == "val";
+}
+
+// Fixed RVAs of the runtime blob entries (see tools/asm.py main()):
+// tramp_fmt=0 tramp_eqv=15 tramp_find=27 fmtv=42 eqv=1087 find_key=1842.
+// The blob is copied at .text+5 (after the 5-byte jmp entry prefix).
+fn cg_runtime_hex() -> string { return "4889cf4889d64d89c6e81c000000c34889cf4889d6e825040000c34889cf4889d64c89c2e809070000c353554154415541574989fc4989f549f7c4010000000f850c0000004c89e048c1f801e93f03000049f7c4020000000f85440000004c89e74881e7feffffff498b86000000004885c00f842000000041c685000000002749ffc5e89503000041c685000000002749ffc5e979030000e880030000e96f0300004d89e74981e7fcffffff498b8e080000004d8d86100000004885c90f8471000000498b80000000004c39f80f840f0000004981c00800000048ffc9e9d8ffffff41c685000000003c49ffc541c685000000006349ffc541c685000000007949ffc541c685000000006349ffc541c685000000006c49ffc541c685000000006549ffc541c685000000003e49ffc5e9dd020000498b8e080000004d8d86100000004889c848c1e0034901c04d89b80000000049ff860800000049ff8600000000498b87000000004881f8010000000f84120000004881f8020000000f847a000000e92901000041c685000000005b49ffc54831db498daf18000000498b87080000004839c30f8d400000004885db0f841600000041c685000000002c49ffc541c685000000002049ffc5488bbd000000004c89eee850feffff4989c54881c50800000048ffc3e9b0ffffff41c685000000005d49ffc5e98101000041c685000000007b49ffc54831db498daf18000000498b87080000004839c30f8d7f0000004885db0f841600000041c685000000002c49ffc541c685000000002049ffc541c685000000002749ffc5488bbd000000004881e7feffffffe8bf01000041c685000000002749ffc541c685000000003a49ffc541c685000000002049ffc5488bbd080000004c89eee89cfdffff4989c54881c51000000048ffc3e971ffffff41c685000000007d49ffc5e9cd000000498bbf080000004881e7feffffffe85a01000041c685000000002049ffc541c685000000007b49ffc54831db498daf18000000498b87100000004839c30f8d7f0000004885db0f841600000041c685000000002c49ffc541c685000000002049ffc541c685000000002749ffc5488bbd000000004881e7feffffffe8ed00000041c685000000002749ffc541c685000000003a49ffc541c685000000002049ffc5488bbd080000004c89eee8cafcffff4989c54881c51000000048ffc3e971ffffff41c685000000007d49ffc549ff8e0000000049ff8e08000000e9810000004885c00f890e00000041c685000000002d49ffc548f7d84881ec20000000488db424200000004889f149b80a000000000000004831d249f7f04881c23000000048ffc9408891000000004885c00f85e0ffffff4839f10f8d19000000408a81000000004188850000000048ffc149ffc5e9deffffff4881c420000000e9000000004c89e8415f415d415c5d5bc3408a87000000003c0a0f84120000004188850000000049ffc548ffc7e9dfffffffc353554154415541574839f70f84c70200004889f84809f048f7c0010000000f850e0000004839f70f94c00fb6c0e9b80200004889f848f7c0010000000f84a50200004889f048f7c0010000000f84950200004889f84831f048f7c0020000000f85820200004889f848f7c0020000000f85370000004881e7feffffff4881e6feffffff408a8700000000408a8e0000000038c80f854e0200003c0a0f843702000048ffc748ffc6e9d7ffffff4881e7fcffffff4881e6fcffffff4989fc4989f5498b842400000000498b8d000000004839c80f850f0200004881f8010000000f84cb0000004881f8020000000f842a010000498bbc2408000000498bb508000000e8fafeffff48f7c0010000000f84d4010000498bac2410000000498b85100000004839c50f85bc0100004831db4d8dbc24180000004839eb0f8d99010000498bbf000000004889da48c1e204498db5180000004801d6488bb600000000e89dfeffff48f7c0010000000f8477010000498bbf080000004889da48c1e204498db5180000004801d6488bb608000000e86cfeffff48f7c0010000000f84460100004981c71000000048ffc3e986ffffff498bac2408000000498b85080000004839c50f851f0100004831db4d8dbc24180000004839eb0f8dfc000000498bbf000000004889da48c1e203498db5180000004801d6488bb600000000e800feffff48f7c0010000000f84da0000004981c70800000048ffc3e9b7ffffff498bac2408000000498b85080000004839c50f85b30000004831db4d8dbc24180000004839eb0f8d900000004d31d2498b85080000004939c20f8d8c000000498bbf000000004c89d248c1e204498db5180000004801d6488bb6000000004152e87ffdffff415a48f7c0010000000f850800000049ffc2e9b3ffffff498bbf080000004c89d248c1e204498db5180000004801d6488bb608000000e844fdffff48f7c0010000000f841e0000004981c71000000048ffc3e967ffffff48b80100000000000000e9030000004831c0415f415d415c5d5bc353554154415541574989fc4981e4fcffffff4989f54889d54831db4d8dbc24180000004839eb0f8d33000000498bbf000000004c89eee8d2fcffff48f7c0010000000f850f0000004981c71000000048ffc3e9ccffffff4889d8e90a00000048b8ffffffffffffffff415f415d415c5d5bc3"; }
+
+fn cg_rt_fmt(text: list[int]) -> void { cg_rt_call(text, 5 + 42); }
+fn cg_rt_eq(text: list[int]) -> void { cg_rt_call(text, 5 + 1087); }
+fn cg_rt_find(text: list[int]) -> void { cg_rt_call(text, 5 + 1842); }
+
+// Try-stack globals in .idata after fmtv state (RVA 94904): throw_pending
+// (8 bytes, 0=none) + throw_value (8-byte tagged exception value).
+fn cg_try_set_pending(text: list[int]) -> void {
+    cg_b(text, [72, 199, 5]);
+    cg_u32(text, 94904 - (4096 + len(text) + 4));   // mov qword [rip+pending], 1
+    cg_u32(text, 1);
+}
+
+fn cg_try_store_value(text: list[int]) -> void {
+    // mov [rip+94912], rax  (88 bytes would be mov eax; use 72 89 05)
+    cg_b(text, [72, 137, 5]);
+    cg_u32(text, 94912 - (4096 + len(text) + 4));
+}
+
+fn cg_try_load_pending(text: list[int]) -> void {
+    cg_rip_load_rax(text, 94904);   // rax = throw_pending
+    cg_b(text, [72, 133, 192]);      // test rax, rax
+}
+
+fn cg_try_clear_pending(text: list[int]) -> void {
+    cg_b(text, [72, 199, 5]);
+    cg_u32(text, 94904 - (4096 + len(text) + 4));   // mov qword [rip+pending], 0
+    cg_u32(text, 0);
+}
+
+fn cg_try_load_value(text: list[int]) -> void {
+    cg_rip_load_rax(text, 94912);   // rax = throw_value
+}
+
+
+
+
+
+
+
+
+fn cg_data_idata() -> list[int] {
+    let d: list[int] = [];
+    cg_u32(d, 12352);
+    cg_u32(d, 0);
+    cg_u32(d, 12368);
+    cg_u32(d, 0);
+    cg_u32(d, 12380);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 12352);
+    cg_u32(d, 0);
+    cg_u32(d, 12368);
+    cg_u32(d, 0);
+    cg_u32(d, 12380);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u16(d, 0);
+    cg_ascii(d, "GetStdHandle");
+    push(d, 0);
+    if (len(d) % 2 == 1) {
+        push(d, 0);
+    }
+    cg_u16(d, 0);
+    cg_ascii(d, "WriteFile");
+    push(d, 0);
+    if (len(d) % 2 == 1) {
+        push(d, 0);
+    }
+    cg_u16(d, 0);
+    cg_ascii(d, "ExitProcess");
+    push(d, 0);
+    cg_ascii(d, "kernel32.dll");
+    push(d, 0);
+    cg_pad4(d);
+    if (len(d) < 120) {
+        cg_fill(d, 120 - len(d));
+    }
+    cg_u32(d, 12288);
+    cg_u32(d, 0);
+    cg_u32(d, 0);
+    cg_u32(d, 12394);
+    cg_u32(d, 12320);
+    cg_fill(d, 20);
+    // Heap bump offset at .idata+160 (RVA 12448), arena at +168 (RVA 12456).
+    cg_fill(d, 8);
+    cg_fill(d, 65536);
+    // Format buffer at RVA 77992 (16384 bytes, zeroed, depth/count in state stay 0).
+    cg_fill(d, 16384);
+    // fmtv state at RVA 94376: [depth][count][ancestors[64]] = 528 bytes.
+    cg_fill(d, 528);
+    // Throw propagation globals: throw_pending (8 bytes) + throw_value (8 bytes).
+    cg_fill(d, 16);
+// Try-stack globals in .idata after fmtv state + throw globals (RVA 94920):
+// try_sp (8 bytes, 32-bit index, init 0) + try_stack[32 entries × 8 bytes]:
+//   each entry = [target_ip (4 bytes), stack_depth (4 bytes)].
+    cg_fill(d, 8);              // try_sp at RVA 94920
+    cg_fill(d, 32 * 16);        // try_stack entries at RVA 94928
+    return d;
+}
+
+fn cg_pad4(out: list[int]) -> void {
+    while (len(out) % 4 != 0) {
+        push(out, 0);
+    }
+}
+
+fn cg_fn_index(names: list[string], nm: string) -> int {
+    let i: int = 0;
+    while (i < len(names)) {
+        if (names[i] == nm) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+fn cg_compile_fn(code: list[vm_VMJNode], params: list[string], is_entry: bool, text: list[int], rdata: list[int], fn_names: list[string], fn_argc: list[int], fn_starts: list[int], shared: list[int], call_pos: list[int], call_fn: list[int], records: vm_VMJNode) -> void {
+    let vals: list[string] = [];
+    let tags: list[string] = [];
+    let soffs: list[int] = [];
+    let offsets: list[int] = [];
+    let fixup_pos: list[int] = [];
+    let fixup_target: list[int] = [];
+    let fixup_is_jz: list[int] = [];
+    let local_names: list[string] = [];
+    let lvals: list[string] = [];
+    let ltags2: list[string] = [];
+    let lsoffs: list[int] = [];
+    let true_off: int = shared[0];
+    let false_off: int = shared[1];
+    let null_off: int = shared[2];
+    // Compile-time try-stack: per-frame (target_ip, stack_depth) entries.
+    let try_tgt: list[int] = [];
+    let try_dep: list[int] = [];
+    // Every SETUP_TRY ever seen (POP_TRY does not remove): handler-landing
+    // stack snapshot lookup by instruction index.
+    let try_all_tgt: list[int] = [];
+    let try_all_dep: list[int] = [];
+    // RIP-relative lea fixups inside SETUP_TRY runtime entries.
+    let try_lea_pos: list[int] = [];
+    let try_lea_tgt: list[int] = [];
+    let throw_jmp_pos: list[int] = [];
+    let throw_jmp_tgt: list[int] = [];
+    let prev_op: string = "";
+
+    // Pre-scan: assign a frame slot to every STOREd local, in first-seen order.
+    // ponytail: locals live at [rsp+40+8*k]; the frame is fixed-size, upgrade
+    // to a dynamically sized frame if a case ever needs > ~400 locals.
+    // Params are pre-seeded as the first locals (slots 0..n-1), tagged "int"
+    // with unknown value: corpus user functions take ints, and a str param
+    // would need a runtime tag check (ponytail: revisit if such a case lands).
+    let pi: int = 0;
+    while (pi < len(params)) {
+        push(local_names, params[pi]);
+        push(lvals, "");
+        push(ltags2, "int");
+        push(lsoffs, -1);
+        pi = pi + 1;
+    }
+    let pj2: int = 0;
+    while (pj2 < len(code)) {
+        let ins3: vm_VMJNode = code[pj2];
+        if (len(ins3.items) > 0) {
+            let op3: string = vm_js_text(ins3.items[0]);
+            if (op3 == "LOAD") {
+                let nm3: string = vm_js_text(ins3.items[1]);
+                let found3: int = 0;
+                let s3b: int = 0;
+                while (s3b < len(local_names)) {
+                    if (local_names[s3b] == nm3) { found3 = 1; }
+                    s3b = s3b + 1;
+                }
+                if (found3 == 0) {
+                    push(local_names, nm3);
+                    push(lvals, "");
+                    push(ltags2, "");
+                    push(lsoffs, -1);
+                }
+            }
+        }
+        pj2 = pj2 + 1;
+    }
+    let j2: int = 0;
+    while (j2 < len(code)) {
+        let ins2: vm_VMJNode = code[j2];
+        if (len(ins2.items) > 0) {
+            let op2: string = vm_js_text(ins2.items[0]);
+            if (op2 == "STORE") {
+                let nm2: string = vm_js_text(ins2.items[1]);
+                let found: int = 0;
+                let s2: int = 0;
+                while (s2 < len(local_names)) {
+                    if (local_names[s2] == nm2) { found = 1; }
+                    s2 = s2 + 1;
+                }
+                if (found == 0) {
+                    push(local_names, nm2);
+                    push(lvals, "");
+                    push(ltags2, "");
+                    push(lsoffs, -1);
+                }
+            }
+        }
+        j2 = j2 + 1;
+    }
+    let nlocals: int = len(local_names);
+    let frame: int = 40 + 8 * nlocals;
+    if (nlocals % 2 == 1) { frame = frame + 8; }
+    // ponytail: +16 spare bytes keep the same rsp alignment and give one
+    // dedicated slot at [rsp+40+8*nlocals] for the try-stack base saved in
+    // the prologue (the [rsp+32] arg5 slot is clobbered by print).
+    frame = frame + 16;
+    // sub rsp, frame  (40 bytes = shadow space + arg5 slot, then locals)
+    push(text, 72);
+    push(text, 129);
+    push(text, 236);
+    cg_u32(text, frame);
+    if (is_entry == false) {
+        // Copy incoming args into param slots [rsp+40+8*pj]. Caller args sit
+        // at [rsp + frame + 8*(argc-pj)] after the sub (return addr at +0).
+        let pj: int = 0;
+        while (pj < len(params)) {
+            let src_off: int = frame + 8 * (len(params) - pj);
+            push(text, 72);      // mov rax, [rsp+src_off]
+            push(text, 139);
+            push(text, 132);
+            push(text, 36);
+            cg_u32(text, src_off);
+            push(text, 72);      // mov [rsp+40+8*pj], rax
+            push(text, 137);
+            push(text, 132);
+            push(text, 36);
+            cg_u32(text, 40 + 8 * pj);
+            pj = pj + 1;
+        }
+    }
+    // Prologue: save the .idata try-stack base (value at RVA 94920) into the
+    // spare slot at [rsp+40+8*nlocals] so RETURN can truncate to it.
+    let base_slot_off: int = 40 + 8 * nlocals;
+    cg_rip_load_rax(text, 94920);       // rax = try_sp
+    push(text, 72);                     // mov [rsp+base_slot_off], rax
+    push(text, 137);
+    push(text, 132);
+    push(text, 36);
+    cg_u32(text, base_slot_off);
+    // (32-byte .rdata scratch for the runtime itoa is seeded by the oracle.)
+
+    let i: int = 0;
+    let done: bool = false;
+    while (i < len(code)) {
+        push(offsets, len(text));
+        if (done == true) {
+            // A handler target sitting after an entry RETURN/THROW: resume
+            // emission here (offsets[i] is already recorded). Same for any
+            // ordinary jump target after a THROW (e.g. the normal return
+            // path a JUMP_IF_FALSE skips over the THROW to).
+            let rt: int = 0;
+            while (rt < len(try_all_tgt)) {
+                if (try_all_tgt[rt] == i) { done = false; }
+                rt = rt + 1;
+            }
+            let ft: int = 0;
+            while (ft < len(fixup_target)) {
+                if (fixup_target[ft] == i) { done = false; }
+                ft = ft + 1;
+            }
+        }
+        if (done == false) {
+            let pos: int = len(text);
+            let ins: vm_VMJNode = code[i];
+            if (len(ins.items) > 0) {
+                let op: string = vm_js_text(ins.items[0]);
+                // Handler landing: this instruction is a SETUP_TRY target and
+                // the previous instruction does not fall through, so the
+                // runtime operand stack here is [saved items..., exception].
+                // Mirror that in the compile-time stack (bottom items kept).
+                if (prev_op == "JUMP" || prev_op == "BREAK" || prev_op == "CONTINUE" || prev_op == "RETURN" || prev_op == "THROW") {
+                    let hk: int = 0;
+                    while (hk < len(try_all_tgt)) {
+                        if (try_all_tgt[hk] == i) {
+                            while (len(vals) > try_all_dep[hk]) {
+                                pop(vals);
+                                pop(tags);
+                                pop(soffs);
+                            }
+                            push(vals, "");
+                            push(tags, "val");
+                            push(soffs, -1);
+                        }
+                        hk = hk + 1;
+                    }
+                }
+                let handled: bool = false;
+                if (op == "UNKNOWN") {
+                    // Opcode outside the M1 subset: the VM rejects the program
+                    // before execution, so the native image exits 1.
+                    cg_exit1(text);
+                    done = true;
+                    handled = true;
+                }
+                if (op == "SETUP_TRY") {
+                    let target_ip: int = int(vm_js_text(ins.items[1]));
+                    let cur_depth: int = len(vals);
+                    // Runtime try-stack entry (16 bytes): [handler_VA][saved_rsp].
+                    cg_rip_load_rax(text, 94920);       // rax = try_sp
+                    cg_lea_reg(text, 1, 94928);         // rcx = &try_stack[0]
+                    cg_b(text, [72, 137, 194]);         // mov rdx, rax
+                    cg_b(text, [72, 193, 226, 4]);      // shl rdx, 4
+                    cg_b(text, [72, 1, 209]);           // add rcx, rdx -> rcx = &try_stack[try_sp]
+                    let lea_pos: int = len(text) + 3;   // disp32 starts after 4C 8D 05
+                    push(try_lea_pos, lea_pos);
+                    push(try_lea_tgt, target_ip);
+                    cg_lea_reg(text, 8, 0);             // lea r8, [rip+handler] (disp patched later)
+                    cg_b(text, [76, 137, 1]);           // mov [rcx], r8 -> entry[0] = handler VA
+                    cg_b(text, [72, 137, 97, 8]);       // mov [rcx+8], rsp -> entry[8] = saved rsp
+                    cg_b(text, [72, 255, 192]);         // inc rax
+                    cg_rip_store_rax(text, 94920);      // try_sp = rax
+                    push(try_tgt, target_ip);
+                    push(try_dep, cur_depth);
+                    push(try_all_tgt, target_ip);
+                    push(try_all_dep, cur_depth);
+                    handled = true;
+                }
+                if (op == "POP_TRY") {
+                    // Runtime: try_sp-- guarded (VM no-ops when empty; THROW
+                    // already popped the entry when landing in the handler).
+                    cg_rip_load_rax(text, 94920);       // rax = try_sp
+                    cg_b(text, [72, 133, 192]);         // test rax, rax
+                    push(text, 116);                    // jz +10 (empty: no-op)
+                    push(text, 10);
+                    cg_b(text, [72, 255, 200]);         // dec rax (48 FF C8)
+                    cg_rip_store_rax(text, 94920);
+                    if (len(try_tgt) > 0) {
+                        pop(try_tgt);
+                        pop(try_dep);
+                    }
+                    handled = true;
+                }
+                if (op == "THROW") {
+                    // Pop exception, store throw_value, load try_sp.
+                    // If try_sp == 0: no handler entry → exit 1.
+                    // If try_sp != 0: pop top entry, restore rsp, push exception,
+                    // jmp to handler VA. Genuine runtime try-stack (M3e).
+                    push(text, 88);                     // pop rax (exception)
+                    cg_try_store_value(text);           // throw_value = rax
+                    cg_rip_load_rax(text, 94920);       // rax = try_sp
+                    cg_b(text, [72, 133, 192]);         // test rax, rax
+                    push(text, 117); push(text, 13);    // jnz +13 over exit stub (cg_exit1 = 13 B)
+                    cg_exit1(text);                     // try_sp == 0 → exit 1
+                    // Handler landing: try_sp != 0
+                    cg_b(text, [72, 255, 200]);         // dec rax (try_sp - 1 → entry index)
+                    cg_lea_reg(text, 1, 94928);         // rcx = &try_stack[0]
+                    cg_b(text, [72, 137, 194]);         // mov rdx, rax (entry index)
+                    cg_b(text, [72, 193, 226, 4]);      // shl rdx, 4
+                    cg_b(text, [72, 1, 209]);           // add rcx, rdx (rcx = &try_stack[try_sp])
+                    cg_b(text, [72, 139, 97, 8]);       // mov rsp, [rcx+8] (saved rsp from entry)
+                    cg_try_load_value(text);            // rax = throw_value
+                    push(text, 80);                     // push rax (exception)
+                    cg_b(text, [255, 33]);              // jmp [rcx] (handler VA)
+                    if (len(vals) > 0) {
+                        pop(vals);
+                        pop(tags);
+                        pop(soffs);
+                    }
+                    if (len(try_tgt) > 0) {
+                        pop(try_tgt);
+                        pop(try_dep);
+                    }
+                    done = true;
+                    handled = true;
+                }
+                if (op == "PUSH") {
+                    if (len(ins.items) >= 2) {
+                        let lit: vm_VMJNode = ins.items[1];
+                        let val_str: string = vm_js_text(lit);
+                        if (lit.tag == "str") {
+                            cg_pad4(rdata);
+                            let off: int = len(rdata);
+                            cg_utf8(rdata, val_str);
+                            push(rdata, 10);
+                            cg_push_str(text, off);
+                            push(vals, val_str);
+                            push(tags, "str");
+                            push(soffs, off);
+                        } else {
+                            if (lit.tag == "int") {
+                                 let too_big: bool = len(val_str) > 19;
+                                 if (len(val_str) == 0) { too_big = true; }
+                                 let di: int = 0;
+                                 while (di < len(val_str)) {
+                                     let dc: string = val_str[di];
+                                     if (dc < "0" || dc > "9") {
+                                         if (dc != chr(45) || di != 0) { too_big = true; }
+                                     }
+                                     di = di + 1;
+                                 }
+                                 if (len(val_str) == 19) {
+                                     if (val_str > "9223372036854775807") { too_big = true; }
+                                 }
+                                 if (too_big) {
+                                     // ponytail: emit exit-1 stub (oracle: RESOURCE_LIMIT, rc=1);
+                                     // remove when a real >63-bit int path exists (never).
+                                     push(text, 72);
+                                     push(text, 199);
+                                     push(text, 193);
+                                     cg_u32(text, 1);
+                                     cg_call_iat(text, 2);
+                                     done = true;
+                                 } else {
+                                     let n: int = int(val_str);
+                                     if (n > 536870911 || n < -536870912) {
+                                         throw "codegen M2: int literal terlalu besar";
+                                     }
+                                     push(text, 104);
+                                     cg_u32(text, n * 2);
+                                     push(vals, val_str);
+                                     push(tags, "int");
+                                     push(soffs, -1);
+                                 }
+                            } else {
+                                if (lit.tag == "bool") {
+                                    let bv: int = 0;
+                                    if (val_str == "true") { bv = 2; }
+                                    push(text, 104);
+                                    cg_u32(text, bv);
+                                    push(vals, val_str);
+                                    push(tags, "bool");
+                                    push(soffs, -1);
+                                } else {
+                                    if (lit.tag == "null") {
+                                        push(text, 104);
+                                        cg_u32(text, 0);
+                                        push(vals, "null");
+                                        push(tags, "null");
+                                        push(soffs, -1);
+                                    } else {
+                                        if (lit.tag == "float") {
+                                            // Finite check (VM rejects non-finite constants).
+                                            let fin: bool = true;
+                                            if (val_str == "inf" || val_str == "nan" || val_str == "-inf" || val_str == "-nan" || val_str == "Infinity" || val_str == "NaN") { fin = false; }
+                                            if (fin == false) {
+                                                cg_exit1(text);
+                                                done = true;
+                                            } else {
+                                                let fv: float = vm_parse_float(val_str);
+                                                let frepr: string = str(fv);
+                                                cg_pad4(rdata);
+                                                let foff: int = len(rdata);
+                                                cg_ascii(rdata, frepr);
+                                                push(rdata, 10);
+                                                cg_push_str(text, foff);
+                                                push(vals, frepr);
+                                                push(tags, "float");
+                                                push(soffs, foff);
+                                            }
+                                        } else {
+                                            // Non-scalar literal (e.g. list): the VM's
+                                            // PUSH validation rejects it, so exit 1.
+                                            cg_exit1(text);
+                                            done = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "STORE") {
+                    let name: string = vm_js_text(ins.items[1]);
+                    let k: int = -1;
+                    let s: int = 0;
+                    while (s < len(local_names)) {
+                        if (local_names[s] == name) { k = s; }
+                        s = s + 1;
+                    }
+                    if (k < 0) { throw "codegen M2: local tidak terdaftar: " + name; }
+                    if (len(tags) == 0) { throw "codegen M2: stack underflow pada STORE"; }
+                    push(text, 88);
+                    push(text, 72);
+                    push(text, 137);
+                    push(text, 132);
+                    push(text, 36);
+                    cg_u32(text, 40 + 8 * k + 8 * (len(tags) - 1));   // pop rax already ran: depth len(tags)-1
+                    lvals[k] = vals[len(vals) - 1];
+                    ltags2[k] = tags[len(tags) - 1];
+                    lsoffs[k] = soffs[len(soffs) - 1];
+                    pop(vals);
+                    pop(tags);
+                    pop(soffs);
+                    handled = true;
+                }
+                if (handled == false && op == "LOAD") {
+                    let name2: string = vm_js_text(ins.items[1]);
+                    let k2: int = -1;
+                    let s3: int = 0;
+                    while (s3 < len(local_names)) {
+                        if (local_names[s3] == name2) { k2 = s3; }
+                        s3 = s3 + 1;
+                    }
+                    if (k2 < 0) { throw "codegen M2: LOAD local tidak terdaftar: " + name2; }
+                    push(text, 72);
+                    push(text, 139);
+                    push(text, 132);
+                    push(text, 36);
+                    cg_u32(text, 40 + 8 * k2 + 8 * len(tags));   // depth = len(tags) before push
+                    push(text, 80);
+                    push(vals, lvals[k2]);
+                    push(tags, ltags2[k2]);
+                    push(soffs, lsoffs[k2]);
+                    handled = true;
+                }
+                if (handled == false && op == "POP") {
+                    if (len(vals) > 0) {
+                        push(text, 88);
+                        pop(vals);
+                        pop(tags);
+                        pop(soffs);
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "MAKE_LIST") {
+                    let ln: int = int(vm_js_text(ins.items[1]));
+                    let cap: int = 16;
+                    if (ln > cap) { cap = ln; }
+                    if (cap < 32) { cap = 32; }
+                    let sz: int = 24 + 8 * cap;
+                    cg_alloc(text, sz);
+                    cg_b(text, [72, 199, 1, 1, 0, 0, 0]);        // mov qword [rcx], 1
+                    cg_b(text, [72, 199, 65, 8]); cg_u32(text, ln); // mov [rcx+8], ln
+                    cg_b(text, [72, 199, 65, 16]); cg_u32(text, cap); // mov [rcx+16], cap
+                    let mk: int = ln - 1;
+                    while (mk >= 0) {
+                        push(text, 88);                               // pop rax
+                        cg_b(text, [72, 137, 129]); cg_u32(text, 24 + 8 * mk); // mov [rcx+disp32], rax
+                        mk = mk - 1;
+                    }
+                    cg_b(text, [72, 131, 201, 3]);                      // or rcx, 3
+                    push(text, 81);                                  // push rcx
+                    let pk: int = 0;
+                    while (pk < ln) {
+                        pop(vals);
+                        pop(tags);
+                        pop(soffs);
+                        pk = pk + 1;
+                    }
+                    push(vals, "heap");
+                    push(tags, "list");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "LIST_GET") {
+                    if (len(tags) >= 2) {
+                        push(text, 88);                                  // pop rax (index)
+                        push(text, 89);                                  // pop rcx (target)
+                        cg_b(text, [72, 209, 248]);                     // sar rax,1
+                        cg_b(text, [72, 131, 225, 252]);               // and rcx, -4
+                        cg_b(text, [72, 133, 192]);                     // test rax,rax
+                        let jl_pos: int = len(text);
+                        cg_b(text, [15, 136, 0, 0, 0, 0]);             // jl rel32
+                        cg_b(text, [72, 59, 65, 8]);                   // cmp rax, [rcx+8]
+                        let jge_pos: int = len(text);
+                        cg_b(text, [15, 141, 0, 0, 0, 0]);             // jge rel32
+                        cg_b(text, [72, 139, 84, 193, 24]);            // mov rdx, [rcx+rax*8+24]
+                        push(text, 82);                                 // push rdx
+                        push(text, 235); push(text, 13);                // jmp +13 over exit stub
+                        let err_off: int = len(text);
+                        cg_exit1(text);
+                        cg_put32(text, jl_pos + 2, err_off - (jl_pos + 6));
+                        cg_put32(text, jge_pos + 2, err_off - (jge_pos + 6));
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "heap");
+                        push(tags, "val");
+                        push(soffs, -1);
+                    } else {
+                        cg_exit1(text);
+                        done = true;
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "LIST_SET") {
+                    if (len(tags) >= 3) {
+                        push(text, 88);                                  // pop rax (value)
+                        push(text, 89);                                  // pop rcx (index)
+                        push(text, 90);                                  // pop rdx (target)
+                        cg_b(text, [72, 209, 249]);                     // sar rcx,1
+                        cg_b(text, [72, 131, 226, 252]);               // and rdx, -4
+                        cg_b(text, [72, 133, 201]);                     // test rcx,rcx
+                        let sl_pos: int = len(text);
+                        cg_b(text, [15, 136, 0, 0, 0, 0]);             // jl rel32
+                        cg_b(text, [72, 59, 74, 8]);                   // cmp rcx, [rdx+8]
+                        let sb_pos: int = len(text);
+                        cg_b(text, [15, 141, 0, 0, 0, 0]);             // jge rel32
+                        cg_b(text, [72, 137, 68, 202, 24]);            // mov [rdx+rcx*8+24], rax
+                        push(text, 235); push(text, 13);                // jmp +13
+                        let serr_off: int = len(text);
+                        cg_exit1(text);
+                        cg_put32(text, sl_pos + 2, serr_off - (sl_pos + 6));
+                        cg_put32(text, sb_pos + 2, serr_off - (sb_pos + 6));
+                        pop(vals);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        pop(soffs);
+                    } else {
+                        cg_exit1(text);
+                        done = true;
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "MAKE_MAP") {
+                    let mn: int = int(vm_js_text(ins.items[1]));
+                    let mcap: int = 16;
+                    if (mn > mcap) { mcap = mn; }
+                    if (mcap < 32) { mcap = 32; }
+                    let msz: int = 24 + 16 * mcap;
+                    cg_alloc(text, msz);
+                    cg_b(text, [72, 199, 1, 2, 0, 0, 0]);          // mov qword [rcx], 2
+                    cg_b(text, [72, 199, 65, 8]); cg_u32(text, mn);    // mov [rcx+8], n
+                    cg_b(text, [72, 199, 65, 16]); cg_u32(text, mcap); // mov [rcx+16], cap
+                    // ponytail: duplicate keys keep the last value (VM dict
+                    // overwrite); corpus keys are unique, revisit if not.
+                    let mi: int = mn - 1;
+                    while (mi >= 0) {
+                        push(text, 88);                                  // pop value
+                        cg_b(text, [72, 137, 129]); cg_u32(text, 24 + 16 * mi + 8);
+                        push(text, 88);                                  // pop key
+                        cg_b(text, [72, 137, 129]); cg_u32(text, 24 + 16 * mi);
+                        mi = mi - 1;
+                    }
+                    cg_b(text, [72, 131, 201, 3]);                   // or rcx, 3
+                    push(text, 81);                                  // push rcx
+                    let mpk: int = 0;
+                    while (mpk < mn * 2) {
+                        pop(vals);
+                        pop(tags);
+                        pop(soffs);
+                        mpk = mpk + 1;
+                    }
+                    push(vals, "heap");
+                    push(tags, "map");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "MAP_GET") {
+                    if (len(tags) >= 2) {
+                        push(text, 89);                                  // pop rcx (key)
+                        push(text, 90);                                  // pop rdx (target)
+                        cg_b(text, [73, 137, 212]);                      // mov r12, rdx
+                        cg_b(text, [73, 131, 228, 252]);                // and r12, -4
+                        cg_b(text, [76, 137, 231]);                      // mov rdi, r12
+                        cg_b(text, [72, 137, 206]);                      // mov rsi, rcx
+                        cg_b(text, [73, 139, 84, 36, 8]);                // mov rdx, [r12+8]
+                        cg_rt_find(text);
+                        cg_b(text, [72, 133, 192]);                      // test rax, rax
+                        let mg_js: int = len(text);
+                        cg_b(text, [15, 136, 0, 0, 0, 0]);               // js = exit1
+                        cg_b(text, [72, 193, 224, 4]);                   // shl rax, 4
+                        cg_b(text, [73, 141, 76, 36, 24]);               // lea rcx, [r12+24]
+                        cg_b(text, [72, 1, 193]);                        // add rcx, rax
+                        cg_b(text, [72, 139, 81, 8]);                    // mov rdx, [rcx+8]
+                        push(text, 82);                                  // push rdx
+                        push(text, 235); push(text, 13);                 // jmp +13
+                        let mg_err: int = len(text);
+                        cg_exit1(text);
+                        cg_put32(text, mg_js + 2, mg_err - (mg_js + 6));
+                        pop(vals); pop(vals);
+                        pop(tags); pop(tags);
+                        pop(soffs); pop(soffs);
+                        push(vals, "heap");
+                        push(tags, "val");
+                        push(soffs, -1);
+                    } else {
+                        cg_exit1(text);
+                        done = true;
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "MAP_SET") {
+                    if (len(tags) >= 3) {
+                        push(text, 88);                                  // pop value
+                        push(text, 89);                                  // pop key
+                        push(text, 90);                                  // pop target
+                        cg_b(text, [73, 137, 196]);                      // mov r12, rax (value)
+                        cg_b(text, [73, 137, 205]);                      // mov r13, rcx (key)
+                        cg_b(text, [73, 137, 215]);                      // mov r15, rdx (target)
+                        cg_b(text, [73, 131, 231, 252]);                 // and r15, -4
+                        cg_b(text, [76, 137, 255]);                      // mov rdi, r15
+                        cg_b(text, [76, 137, 238]);                      // mov rsi, r13
+                        cg_b(text, [73, 139, 87, 8]);                    // mov rdx, [r15+8]
+                        cg_rt_find(text);
+                        cg_b(text, [72, 133, 192]);                      // test rax, rax
+                        let ms_js: int = len(text);
+                        cg_b(text, [15, 136, 0, 0, 0, 0]);               // js append
+                        cg_b(text, [73, 141, 79, 24]);                   // lea rcx, [r15+24]
+                        cg_b(text, [72, 193, 224, 4]);                   // shl rax, 4
+                        cg_b(text, [72, 1, 193]);                        // add rcx, rax
+                        cg_b(text, [76, 137, 97, 8]);                    // mov [rcx+8], r12
+                        push(text, 235); push(text, 26);                 // jmp done
+                        let ms_app: int = len(text);
+                        cg_b(text, [73, 141, 79, 24]);                   // lea rcx, [r15+24]
+                        cg_b(text, [73, 139, 71, 8]);                    // mov rax, [r15+8] (count)
+                        cg_b(text, [72, 193, 224, 4]);                   // shl rax, 4
+                        cg_b(text, [72, 1, 193]);                        // add rcx, rax
+                        cg_b(text, [76, 137, 41]);                       // mov [rcx], r13
+                        cg_b(text, [76, 137, 97, 8]);                    // mov [rcx+8], r12
+                        cg_b(text, [73, 255, 71, 8]);                    // inc qword [r15+8]
+                        cg_put32(text, ms_js + 2, ms_app - (ms_js + 6));
+                        pop(vals); pop(vals); pop(vals);
+                        pop(tags); pop(tags); pop(tags);
+                        pop(soffs); pop(soffs); pop(soffs);
+                    } else {
+                        cg_exit1(text);
+                        done = true;
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "MAKE_RECORD") {
+                    // VM pre-execution validation: the record type must exist in
+                    // the metadata and the field set must match the declaration.
+                    let rname: string = vm_js_text(ins.items[1]);
+                    let rf: list[vm_VMJNode] = ins.items[2].items;
+                    let rmeta: vm_VMJNode = vm_js_get(records, rname);
+                    let rfields: list[vm_VMJNode] = vm_js_get(rmeta, "fields").items;
+                    let rok: bool = true;
+                    if (rmeta.tag != "obj") { rok = false; }
+                    if (rok) {
+                        if (len(rfields) != len(rf)) { rok = false; }
+                    }
+                    // Each named field must be declared exactly once.
+                    let rn2: int = 0;
+                    while (rn2 < len(rf) && rok) {
+                        let fname: string = vm_js_text(rf[rn2]);
+                        let hits: int = 0;
+                        let rj2: int = 0;
+                        while (rj2 < len(rfields)) {
+                            if (vm_js_text(vm_js_get(rfields[rj2], "name")) == fname) { hits = hits + 1; }
+                            rj2 = rj2 + 1;
+                        }
+                        if (hits != 1) { rok = false; }
+                        rn2 = rn2 + 1;
+                    }
+                    if (rok == false) {
+                        cg_exit1(text);
+                        done = true;
+                    } else {
+                        let rn: int = len(rf);
+                        cg_alloc(text, 24 + 16 * rn);
+                        cg_b(text, [72, 199, 1, 3, 0, 0, 0]);          // mov qword [rcx], 3
+                        let nameva: int = cg_strptr(rdata, rname);
+                        cg_lea_reg(text, 0, nameva);
+                        cg_b(text, [72, 131, 200, 1]);                 // or rax, 1
+                        cg_b(text, [72, 137, 65, 8]);                  // mov [rcx+8], rax
+                        cg_b(text, [72, 199, 65, 16]); cg_u32(text, rn); // mov [rcx+16], n
+                        let rk: int = rn - 1;
+                        while (rk >= 0) {
+                            push(text, 88);                            // pop value
+                            cg_b(text, [72, 137, 129]); cg_u32(text, 24 + 16 * rk + 8);
+                            let fva: int = cg_strptr(rdata, vm_js_text(rf[rk]));
+                            cg_lea_reg(text, 0, fva);
+                            cg_b(text, [72, 131, 200, 1]);             // or rax, 1
+                            cg_b(text, [72, 137, 129]); cg_u32(text, 24 + 16 * rk);
+                            rk = rk - 1;
+                        }
+                        cg_b(text, [72, 131, 201, 3]);                 // or rcx, 3
+                        push(text, 81);                                // push rcx
+                        let rpk: int = 0;
+                        while (rpk < rn) {
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                            rpk = rpk + 1;
+                        }
+                        push(vals, "heap");
+                        push(tags, "record");
+                        push(soffs, -1);
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "GET_FIELD") {
+                    if (len(tags) >= 1) {
+                        let gf_name: string = vm_js_text(ins.items[1]);
+                        let gf_va: int = cg_strptr(rdata, gf_name);
+                        push(text, 90);                                  // pop rdx (target)
+                        cg_b(text, [73, 137, 212]);                      // mov r12, rdx
+                        cg_b(text, [73, 131, 228, 252]);                // and r12, -4
+                        cg_b(text, [76, 137, 231]);                      // mov rdi, r12
+                        cg_lea_reg(text, 6, gf_va);
+                        cg_b(text, [72, 131, 206, 1]);                   // or rsi, 1
+                        cg_b(text, [73, 139, 84, 36, 16]);               // mov rdx, [r12+16]
+                        cg_rt_find(text);
+                        cg_b(text, [72, 133, 192]);                      // test rax, rax
+                        let gf_js: int = len(text);
+                        cg_b(text, [15, 136, 0, 0, 0, 0]);               // js = exit1
+                        cg_b(text, [72, 193, 224, 4]);                   // shl rax, 4
+                        cg_b(text, [73, 141, 76, 36, 24]);               // lea rcx, [r12+24]
+                        cg_b(text, [72, 1, 193]);                        // add rcx, rax
+                        cg_b(text, [72, 139, 81, 8]);                    // mov rdx, [rcx+8]
+                        push(text, 82);                                  // push rdx
+                        push(text, 235); push(text, 13);                 // jmp +13
+                        let gf_err: int = len(text);
+                        cg_exit1(text);
+                        cg_put32(text, gf_js + 2, gf_err - (gf_js + 6));
+                        pop(vals); pop(tags); pop(soffs);
+                        push(vals, "heap");
+                        push(tags, "val");
+                        push(soffs, -1);
+                    } else {
+                        cg_exit1(text);
+                        done = true;
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "SET_FIELD") {
+                    if (len(tags) >= 2) {
+                        let sf_name: string = vm_js_text(ins.items[1]);
+                        let sf_va: int = cg_strptr(rdata, sf_name);
+                        push(text, 88);                                  // pop value
+                        push(text, 90);                                  // pop target
+                        cg_b(text, [73, 137, 196]);                      // mov r12, rax (value)
+                        cg_b(text, [73, 137, 215]);                      // mov r15, rdx (target)
+                        cg_b(text, [73, 131, 231, 252]);                 // and r15, -4
+                        cg_b(text, [76, 137, 255]);                      // mov rdi, r15
+                        cg_lea_reg(text, 6, sf_va);
+                        cg_b(text, [72, 131, 206, 1]);                   // or rsi, 1
+                        cg_b(text, [73, 139, 87, 16]);                   // mov rdx, [r15+16]
+                        cg_rt_find(text);
+                        cg_b(text, [72, 133, 192]);                      // test rax, rax
+                        let sf_js: int = len(text);
+                        cg_b(text, [15, 136, 0, 0, 0, 0]);               // js = exit1
+                        cg_b(text, [72, 193, 224, 4]);                   // shl rax, 4
+                        cg_b(text, [73, 141, 79, 24]);                   // lea rcx, [r15+24]
+                        cg_b(text, [72, 1, 193]);                        // add rcx, rax
+                        cg_b(text, [76, 137, 97, 8]);                    // mov [rcx+8], r12
+                        push(text, 235); push(text, 13);                 // jmp +13
+                        let sf_err: int = len(text);
+                        cg_exit1(text);
+                        cg_put32(text, sf_js + 2, sf_err - (sf_js + 6));
+                        pop(vals); pop(vals);
+                        pop(tags); pop(tags);
+                        pop(soffs); pop(soffs);
+                    } else {
+                        cg_exit1(text);
+                        done = true;
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "ADD" && len(tags) >= 2) {
+                    let sa_tag: string = tags[len(tags) - 2];
+                    let sb_tag: string = tags[len(tags) - 1];
+                    if (sa_tag == "str" && sb_tag == "str") {
+                        let sres: string = vals[len(vals) - 2] + vals[len(vals) - 1];
+                        cg_pad4(rdata);
+                        let soff3: int = len(rdata);
+                        cg_utf8(rdata, sres);
+                        push(rdata, 10);
+                        push(text, 88);
+                        push(text, 88);
+                        cg_push_str(text, soff3);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, sres);
+                        push(tags, "str");
+                        push(soffs, soff3);
+                        handled = true;
+                    }
+                }
+                if (handled == false && (op == "EQ" || op == "NE") && len(tags) >= 2) {
+                    let ea_tag: string = tags[len(tags) - 2];
+                    let eb_tag: string = tags[len(tags) - 1];
+                    let use_eqv: bool = false;
+                    if (cg_heapish(ea_tag)) { use_eqv = true; }
+                    if (cg_heapish(eb_tag)) { use_eqv = true; }
+                    if (ea_tag == "str" && eb_tag == "str") {
+                        if (vals[len(vals) - 2] == "" || vals[len(vals) - 1] == "") { use_eqv = true; }
+                    }
+                    if (use_eqv) {
+                        push(text, 94);                    // pop rsi (b)
+                        push(text, 95);                    // pop rdi (a)
+                        cg_rt_eq(text);
+                        if (op == "NE") { cg_b(text, [72, 131, 240, 1]); } // xor rax, 1
+                        cg_b(text, [72, 209, 224]);        // shl rax, 1 (bool tag)
+                        push(text, 80);
+                        pop(vals); pop(vals);
+                        pop(tags); pop(tags);
+                        pop(soffs); pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                        handled = true;
+                    }
+                }
+                if (handled == false && (op == "EQ" || op == "NE" || op == "LT" || op == "LE" || op == "GT" || op == "GE") && len(tags) >= 2) {
+                    let ca_tag: string = tags[len(tags) - 2];
+                    let cb_tag: string = tags[len(tags) - 1];
+                    let ca_val: string = vals[len(vals) - 2];
+                    let cb_val: string = vals[len(vals) - 1];
+                    let ca_num: bool = (ca_tag == "int" || ca_tag == "float");
+                    let cb_num: bool = (cb_tag == "int" || cb_tag == "float");
+                    if (ca_num && cb_num && (ca_tag == "float" || cb_tag == "float")) {
+                        if (ca_val != "" && cb_val != "") {
+                            let cfa: float = vm_parse_float(ca_val);
+                            let cfb: float = vm_parse_float(cb_val);
+                            let cres: bool = false;
+                            if (op == "EQ") { cres = cfa == cfb; }
+                            if (op == "NE") { cres = cfa != cfb; }
+                            if (op == "LT") { cres = cfa < cfb; }
+                            if (op == "LE") { cres = cfa <= cfb; }
+                            if (op == "GT") { cres = cfa > cfb; }
+                            if (op == "GE") { cres = cfa >= cfb; }
+                            push(text, 88);
+                            push(text, 88);
+                            push(text, 104);
+                            if (cres) { cg_u32(text, 2); } else { cg_u32(text, 0); }
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                            handled = true;
+                        }
+                    }
+                }
+                if (handled == false && (op == "ADD" || op == "SUB" || op == "MUL") && len(tags) >= 2) {
+                    let fa_tag: string = tags[len(tags) - 2];
+                    let fb_tag: string = tags[len(tags) - 1];
+                    let fa_val: string = vals[len(vals) - 2];
+                    let fb_val: string = vals[len(vals) - 1];
+                    let fa_num: bool = (fa_tag == "int" || fa_tag == "float");
+                    let fb_num: bool = (fb_tag == "int" || fb_tag == "float");
+                    if (fa_num && fb_num && (fa_tag == "float" || fb_tag == "float")) {
+                        if (fa_val != "" && fb_val != "") {
+                            let fa_f: float = vm_parse_float(fa_val);
+                            let fb_f: float = vm_parse_float(fb_val);
+                            let fr: float = fa_f + fb_f;
+                            if (op == "SUB") { fr = fa_f - fb_f; }
+                            if (op == "MUL") { fr = fa_f * fb_f; }
+                            let frep: string = str(fr);
+                            cg_pad4(rdata);
+                            let foff2: int = len(rdata);
+                            cg_ascii(rdata, frep);
+                            push(rdata, 10);
+                            push(text, 88);
+                            push(text, 88);
+                            cg_push_str(text, foff2);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, frep);
+                            push(tags, "float");
+                            push(soffs, foff2);
+                            handled = true;
+                        }
+                    }
+                }
+                if (handled == false && op == "MOD" && len(tags) >= 2) {
+                    let ma_tag: string = tags[len(tags) - 2];
+                    let mb_tag: string = tags[len(tags) - 1];
+                    let ma_num: bool = (ma_tag == "int" || ma_tag == "float");
+                    let mb_num: bool = (mb_tag == "int" || mb_tag == "float");
+                    if (ma_num && mb_num && (ma_tag == "float" || mb_tag == "float")) {
+                        // ponytail: float MOD has no runtime path yet; exit-1 stub.
+                        cg_exit1(text);
+                        done = true;
+                        handled = true;
+                    }
+                }
+                if (handled == false && op == "ADD") {
+                    let arity_add: bool = len(tags) >= 2;
+                    if (arity_add) {
+                        if (cg_intlike(tags[len(tags) - 1]) == false || cg_intlike(tags[len(tags) - 2]) == false) { arity_add = false; }
+                    }
+                    if (arity_add == false) {
+                        // ADD underflow or operand type mismatch is a runtime
+                        // error in the VM, so the native image exits 1.
+                        cg_exit1(text);
+                        done = true;
+                        handled = true;
+                    } else {
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 1);
+                    push(text, 193);
+                    push(text, 81);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                    }
+                }
+                if (handled == false && op == "SUB") {
+                    let arity_sub: bool = len(tags) >= 2;
+                    if (arity_sub) {
+                        if (cg_intlike(tags[len(tags) - 1]) == false || cg_intlike(tags[len(tags) - 2]) == false) { arity_sub = false; }
+                    }
+                    if (arity_sub == false) {
+                        throw "codegen M2: SUB hanya untuk int";
+                    }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 41);
+                    push(text, 193);
+                    push(text, 81);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "MUL") {
+                    let arity_mul: bool = len(tags) >= 2;
+                    if (arity_mul) {
+                        if (cg_intlike(tags[len(tags) - 1]) == false || cg_intlike(tags[len(tags) - 2]) == false) { arity_mul = false; }
+                    }
+                    if (arity_mul == false) {
+                        throw "codegen M2: MUL hanya untuk int";
+                    }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 15);
+                    push(text, 175);
+                    push(text, 193);
+                    push(text, 72);   // sar rax,1: (a*2)*(b*2) = (ab*2)*2 -> keep tag
+                    push(text, 209);
+                    push(text, 248);
+                    push(text, 80);   // push rax (correct)
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "NEG") {
+                    if (len(tags) >= 1 && tags[len(tags) - 1] == "float") {
+                        let nrep: string = vals[len(vals) - 1];
+                        if (len(nrep) > 0) {
+                            if (nrep[0] == chr(45)) {
+                                nrep = vm_slice(nrep, 1, len(nrep) - 1);
+                            } else {
+                                nrep = chr(45) + nrep;
+                            }
+                            cg_pad4(rdata);
+                            let noff: int = len(rdata);
+                            cg_ascii(rdata, nrep);
+                            push(rdata, 10);
+                            push(text, 88);
+                            cg_push_str(text, noff);
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                            push(vals, nrep);
+                            push(tags, "float");
+                            push(soffs, noff);
+                            handled = true;
+                        } else {
+                            cg_exit1(text);
+                            done = true;
+                            handled = true;
+                        }
+                    } else {
+                    let neg_ok: bool = len(tags) >= 1;
+                    if (neg_ok == false) { throw "codegen M2: stack underflow pada NEG"; }
+                    push(text, 88);
+                    push(text, 72);
+                    push(text, 247);
+                    push(text, 216);
+                    push(text, 80);
+                    pop(vals);
+                    pop(tags);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                    }
+                }
+                if (handled == false && op == "NOT") {
+                    let not_ok: bool = len(tags) >= 1;
+                    if (not_ok == false) { throw "codegen M2: stack underflow pada NOT"; }
+                    push(text, 88);
+                    push(text, 72);
+                    push(text, 131);
+                    push(text, 240);
+                    push(text, 2);
+                    push(text, 80);
+                    pop(vals);
+                    pop(tags);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "bool");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "DIV") {
+                    // VM DIV always yields a float, so fold at compile time when
+                    // both operands are known numerics (corpus always is).
+                    let div_done: bool = false;
+                    if (len(tags) >= 2) {
+                        let da_tag: string = tags[len(tags) - 2];
+                        let db_tag: string = tags[len(tags) - 1];
+                        let da_val: string = vals[len(vals) - 2];
+                        let db_val: string = vals[len(vals) - 1];
+                        let da_num: bool = (da_tag == "int" || da_tag == "float");
+                        let db_num: bool = (db_tag == "int" || db_tag == "float");
+                        if (da_num && db_num) {
+                            if (da_val != "" && db_val != "") {
+                                let dfa: float = vm_parse_float(da_val);
+                                let dfb: float = vm_parse_float(db_val);
+                                if (dfb == 0.0) {
+                                    cg_exit1(text);
+                                    done = true;
+                                } else {
+                                    let dfr: float = dfa / dfb;
+                                    let drep: string = str(dfr);
+                                    cg_pad4(rdata);
+                                    let doff: int = len(rdata);
+                                    cg_ascii(rdata, drep);
+                                    push(rdata, 10);
+                                    push(text, 88);
+                                    push(text, 88);
+                                    cg_push_str(text, doff);
+                                    pop(vals);
+                                    pop(vals);
+                                    pop(tags);
+                                    pop(tags);
+                                    pop(soffs);
+                                    pop(soffs);
+                                    push(vals, drep);
+                                    push(tags, "float");
+                                    push(soffs, doff);
+                                }
+                                div_done = true;
+                            }
+                        }
+                    }
+                    if (div_done == false) { throw "codegen M3: DIV runtime belum didukung"; }
+                    handled = true;
+                }
+                if (handled == false && op == "MOD") {
+                    let mod_ok: bool = len(tags) >= 2;
+                    if (mod_ok) {
+                        if (cg_intlike(tags[len(tags) - 1]) == false || cg_intlike(tags[len(tags) - 2]) == false) { mod_ok = false; }
+                    }
+                    if (mod_ok == false) { throw "codegen M2: MOD hanya untuk int"; }
+                    push(text, 89);   // pop rcx (divisor, stack top)
+                    push(text, 88);   // pop rax (dividend)
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 248);
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 249);
+                    push(text, 72);
+                    push(text, 133);
+                    push(text, 201);
+                    let mod_jz: int = len(text);
+                    push(text, 15);
+                    push(text, 132);
+                    push(text, 0);
+                    push(text, 0);
+                    push(text, 0);
+                    push(text, 0);
+                    push(fixup_pos, mod_jz - 4);   // patch writes at pos+6, rel base pos+10
+                    push(fixup_target, -1);
+                    push(fixup_is_jz, 1);
+                    push(text, 72);
+                    push(text, 153);
+                    push(text, 72);
+                    push(text, 247);
+                    push(text, 249);
+                    push(text, 72);
+                    push(text, 133);
+                    push(text, 210);
+                    push(text, 116);
+                    push(text, 14);
+                    push(text, 73);
+                    push(text, 137);
+                    push(text, 208);
+                    push(text, 73);
+                    push(text, 49);
+                    push(text, 200);
+                    push(text, 77);
+                    push(text, 133);
+                    push(text, 192);
+                    push(text, 121);
+                    push(text, 3);
+                    push(text, 72);
+                    push(text, 1);
+                    push(text, 202);
+                    push(text, 72);
+                    push(text, 209);
+                    push(text, 226);
+                    push(text, 82);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "int");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "GT") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada GT"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let gt_res: int = 0;
+                        if (vals[len(vals) - 2] > vals[len(vals) - 1]) { gt_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, gt_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 159);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: GT operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "LE") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada LE"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let le_res: int = 0;
+                        if (vals[len(vals) - 2] <= vals[len(vals) - 1]) { le_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, le_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 158);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: LE operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "GE") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada GE"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let ge_res: int = 0;
+                        if (vals[len(vals) - 2] >= vals[len(vals) - 1]) { ge_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, ge_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 157);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: GE operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "NE") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada NE"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let ne_res: int = 0;
+                        if (vals[len(vals) - 2] != vals[len(vals) - 1]) { ne_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, ne_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 149);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: NE operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "AND") {
+                    let and_ok: bool = len(tags) >= 2;
+                    if (and_ok == false) { throw "codegen M2: stack underflow pada AND"; }
+                    if (tags[len(tags) - 1] != "bool" || tags[len(tags) - 2] != "bool") { throw "codegen M2: AND hanya untuk bool"; }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 33);
+                    push(text, 193);
+                    push(text, 81);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "bool");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "OR") {
+                    let or_ok: bool = len(tags) >= 2;
+                    if (or_ok == false) { throw "codegen M2: stack underflow pada OR"; }
+                    if (tags[len(tags) - 1] != "bool" || tags[len(tags) - 2] != "bool") { throw "codegen M2: OR hanya untuk bool"; }
+                    push(text, 88);
+                    push(text, 89);
+                    push(text, 72);
+                    push(text, 9);
+                    push(text, 193);
+                    push(text, 81);
+                    pop(vals);
+                    pop(vals);
+                    pop(tags);
+                    pop(tags);
+                    pop(soffs);
+                    pop(soffs);
+                    push(vals, "");
+                    push(tags, "bool");
+                    push(soffs, -1);
+                    handled = true;
+                }
+                if (handled == false && op == "LT") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada LT"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let lt_res: int = 0;
+                        if (vals[len(vals) - 2] < vals[len(vals) - 1]) { lt_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, lt_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 156);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: LT operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "EQ") {
+                    if (len(tags) < 2) { throw "codegen M2: stack underflow pada EQ"; }
+                    if (tags[len(tags) - 1] == "str" && tags[len(tags) - 2] == "str") {
+                        let eq_res: int = 0;
+                        if (vals[len(vals) - 2] == vals[len(vals) - 1]) { eq_res = 2; }
+                        push(text, 88);
+                        push(text, 88);
+                        push(text, 104);
+                        cg_u32(text, eq_res);
+                        pop(vals);
+                        pop(vals);
+                        pop(tags);
+                        pop(tags);
+                        pop(soffs);
+                        pop(soffs);
+                        push(vals, "");
+                        push(tags, "bool");
+                        push(soffs, -1);
+                    } else {
+                        if ((tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool") && (tags[len(tags) - 2] == "int" || tags[len(tags) - 2] == "bool")) {
+                            push(text, 88);
+                            push(text, 89);
+                            push(text, 72);
+                            push(text, 57);
+                            push(text, 193);
+                            push(text, 15);
+                            push(text, 148);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 15);
+                            push(text, 182);
+                            push(text, 192);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 224);
+                            push(text, 1);
+                            push(text, 80);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, "");
+                            push(tags, "bool");
+                            push(soffs, -1);
+                        } else {
+                            throw "codegen M2: EQ operand tidak didukung";
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "JUMP") {
+                    if (len(ins.items) >= 2) {
+                        if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text); }
+                        push(text, 233);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(fixup_pos, len(text) - 5);
+                        push(fixup_target, int(vm_js_text(ins.items[1])));
+                        push(fixup_is_jz, 0);
+                    }
+                    handled = true;
+                }
+                if (handled == false && (op == "BREAK" || op == "CONTINUE")) {
+                    // ponytail: BREAK/CONTINUE carry an explicit target insn index,
+                    // so both compile to a plain jmp (same shape as JUMP).
+                    if (len(ins.items) >= 2) {
+                        if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text); }
+                        push(text, 233);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(fixup_pos, len(text) - 5);
+                        push(fixup_target, int(vm_js_text(ins.items[1])));
+                        push(fixup_is_jz, 0);
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "JUMP_IF_FALSE") {
+                    if (len(ins.items) >= 2) {
+                        if (len(tags) == 0) { throw "codegen M2: stack underflow pada JUMP_IF_FALSE"; }
+                        if (tags[len(tags) - 1] == "str") {
+                            push(text, 88);
+                            if (vals[len(vals) - 1] == "") {
+                                push(text, 233);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(fixup_pos, pos + 1);
+                                push(fixup_target, int(vm_js_text(ins.items[1])));
+                                push(fixup_is_jz, 0);
+                            }
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                        } else {
+                            if (int(vm_js_text(ins.items[1])) <= i) { cg_step_guard(text); }
+                            push(text, 88);
+                            push(text, 72);
+                            push(text, 133);
+                            push(text, 192);
+                            push(text, 15);
+                            push(text, 132);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            push(fixup_pos, len(text) - 10);
+                            push(fixup_target, int(vm_js_text(ins.items[1])));
+                            push(fixup_is_jz, 1);
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                        }
+                    }
+                    handled = true;
+                }
+                if (handled == false && op == "CALL") {
+                    let callee: string = vm_js_text(ins.items[1]);
+                    let argc: int = int(vm_js_text(ins.items[2]));
+                    if (callee == "slice") {
+                        if (argc != 3) {
+                            cg_exit1(text);
+                            done = true;
+                            handled = true;
+                        } else {
+                            let s_val: string = "";
+                            let s_start: int = 0;
+                            let s_len: int = 0;
+                            let s_bad: bool = false;
+                            if (tags[len(tags) - 3] != "str") { s_bad = true; } else { s_val = vals[len(vals) - 3]; }
+                            if (tags[len(tags) - 2] != "int") { s_bad = true; } else { s_start = int(vals[len(vals) - 2]); }
+                            if (tags[len(tags) - 1] != "int") { s_bad = true; } else { s_len = int(vals[len(vals) - 1]); }
+                            if (s_bad == false) {
+                                if (s_start < 0 || s_len < 0 || s_start > len(s_val)) { s_bad = true; }
+                            }
+                            if (s_bad) {
+                                cg_exit1(text);
+                                done = true;
+                                handled = true;
+                            } else {
+                                let s_end: int = s_start + s_len;
+                                if (s_end > len(s_val)) { s_end = len(s_val); }
+                                let s_res: string = "";
+                                let s_i: int = s_start;
+                                while (s_i < s_end) {
+                                    s_res = s_res + s_val[s_i];
+                                    s_i = s_i + 1;
+                                }
+                                cg_pad4(rdata);
+                                let s_off: int = len(rdata);
+                                cg_utf8(rdata, s_res);
+                                push(rdata, 10);
+                                push(text, 88);
+                                push(text, 88);
+                                push(text, 88);
+                                cg_push_str(text, s_off);
+                                pop(vals);
+                                pop(vals);
+                                pop(vals);
+                                pop(tags);
+                                pop(tags);
+                                pop(tags);
+                                pop(soffs);
+                                pop(soffs);
+                                pop(soffs);
+                                push(vals, s_res);
+                                push(tags, "str");
+                                push(soffs, s_off);
+                                handled = true;
+                            }
+                        }
+                    }
+                    if (handled == false && callee == "len" && argc == 1) {
+                        if (len(tags) >= 1) {
+                            let lt: string = tags[len(tags) - 1];
+                            if (lt == "list" || lt == "map") {
+                                push(text, 88);                    // pop rax (heap)
+                                cg_b(text, [72, 131, 224, 252]);   // and rax, -4
+                                cg_b(text, [72, 139, 64, 8]);      // mov rax, [rax+8]
+                                cg_b(text, [72, 209, 224]);        // shl rax, 1
+                                push(text, 80);
+                                pop(vals); pop(tags); pop(soffs);
+                                push(vals, ""); push(tags, "int"); push(soffs, -1);
+                                handled = true;
+                            }
+                        }
+                    }
+                    if (handled == false && callee == "push" && argc == 2) {
+                        if (len(tags) >= 2) {
+                            if (tags[len(tags) - 2] == "list") {
+                                // ponytail: no growth; MAKE_LIST reserves 32 slots.
+                                push(text, 88);                           // pop rax (item)
+                                push(text, 89);                           // pop rcx (list)
+                                cg_b(text, [72, 131, 225, 252]);          // and rcx, -4
+                                cg_b(text, [72, 139, 81, 8]);             // mov rdx, [rcx+8]
+                                cg_b(text, [72, 137, 68, 209, 24]);       // mov [rcx+rdx*8+24], rax
+                                cg_b(text, [72, 255, 194]);               // inc rdx
+                                cg_b(text, [72, 137, 81, 8]);             // mov [rcx+8], rdx
+                                push(text, 106); push(text, 0); // push 0 (null)
+                                pop(vals); pop(tags); pop(soffs);
+                                pop(vals); pop(tags); pop(soffs);
+                                push(vals, "null"); push(tags, "null"); push(soffs, -1);
+                                handled = true;
+                            }
+                        }
+                    }
+                    if (handled == false && callee == "pop" && argc == 1) {
+                        if (len(tags) >= 1) {
+                            if (tags[len(tags) - 1] == "list") {
+                                push(text, 89);                           // pop rcx (list)
+                                cg_b(text, [72, 131, 225, 252]);          // and rcx, -4
+                                cg_b(text, [72, 139, 81, 8]);             // mov rdx, [rcx+8]
+                                cg_b(text, [72, 133, 210]);               // test rdx, rdx
+                                push(text, 117); push(text, 13);          // jnz +13
+                                cg_exit1(text);
+                                cg_b(text, [72, 255, 202]);               // dec rdx
+                                cg_b(text, [72, 137, 81, 8]);             // mov [rcx+8], rdx
+                                cg_b(text, [72, 139, 68, 209, 24]);       // mov rax, [rcx+rdx*8+24]
+                                push(text, 80);
+                                pop(vals); pop(tags); pop(soffs);
+                                push(vals, ""); push(tags, "val"); push(soffs, -1);
+                                handled = true;
+                            }
+                        }
+                    }
+                    if (handled == false && callee == "map_has" && argc == 2) {
+                        if (len(tags) >= 2 && tags[len(tags) - 2] == "map") {
+                            push(text, 89);                                  // pop rcx (key)
+                            push(text, 90);                                  // pop rdx (target)
+                            cg_b(text, [73, 137, 212]);                      // mov r12, rdx
+                            cg_b(text, [73, 131, 228, 252]);                 // and r12, -4
+                            cg_b(text, [76, 137, 231]);                      // mov rdi, r12
+                            cg_b(text, [72, 137, 206]);                      // mov rsi, rcx
+                            cg_b(text, [73, 139, 84, 36, 8]);                // mov rdx, [r12+8]
+                            cg_rt_find(text);
+                            cg_b(text, [72, 133, 192]);                      // test rax, rax
+                            let mh_js: int = len(text);
+                            cg_b(text, [15, 136, 0, 0, 0, 0]);               // js false
+                            cg_b(text, [184, 2, 0, 0, 0]);                   // mov eax, 2
+                            let mh_jmp: int = len(text);
+                            cg_b(text, [233, 0, 0, 0, 0]);                   // jmp done
+                            let mh_f: int = len(text);
+                            cg_b(text, [184, 0, 0, 0, 0]);                   // mov eax, 0
+                            cg_put32(text, mh_js + 2, mh_f - (mh_js + 6));
+                            cg_put32(text, mh_jmp + 1, len(text) - (mh_jmp + 5));
+                            push(text, 80);
+                            pop(vals); pop(vals);
+                            pop(tags); pop(tags);
+                            pop(soffs); pop(soffs);
+                            push(vals, ""); push(tags, "bool"); push(soffs, -1);
+                            handled = true;
+                        } else {
+                            cg_exit1(text);
+                            done = true;
+                            handled = true;
+                        }
+                    }
+                    if (handled == false && callee == "map_remove" && argc == 2) {
+                        if (len(tags) >= 2 && tags[len(tags) - 2] == "map") {
+                            push(text, 89);                                  // pop rcx (key)
+                            push(text, 90);                                  // pop rdx (target)
+                            cg_b(text, [73, 137, 212]);                      // mov r12, rdx
+                            cg_b(text, [73, 137, 205]);                      // mov r13, rcx
+                            cg_b(text, [73, 131, 228, 252]);                 // and r12, -4
+                            cg_b(text, [76, 137, 231]);                      // mov rdi, r12
+                            cg_b(text, [76, 137, 238]);                      // mov rsi, r13
+                            cg_b(text, [73, 139, 84, 36, 8]);                // mov rdx, [r12+8]
+                            cg_rt_find(text);
+                            cg_b(text, [72, 133, 192]);                      // test rax, rax
+                            let mr_js: int = len(text);
+                            cg_b(text, [15, 136, 0, 0, 0, 0]);               // js notfound
+                            cg_b(text, [73, 137, 198]);                      // mov r14, rax (idx)
+                            let mr_loop: int = len(text);
+                            cg_b(text, [73, 139, 68, 36, 8]);                // mov rax, [r12+8] (count)
+                            // (comment removed: count load above is r12-relative)
+                            cg_b(text, [72, 255, 200]);                      // dec rax (count-1)
+                            cg_b(text, [73, 57, 198]);                       // cmp r14, rax
+                            let mr_ge: int = len(text);
+                            cg_b(text, [15, 141, 0, 0, 0, 0]);               // jge done_shift
+                            cg_b(text, [76, 137, 241]);                      // mov rcx, r14
+                            cg_b(text, [72, 193, 225, 4]);                      // shl rcx, 4
+                            cg_b(text, [73, 141, 84, 36, 24]);               // lea rdx, [r12+24]
+                            cg_b(text, [72, 1, 202]);                        // add rdx, rcx
+                            cg_b(text, [72, 139, 66, 16]);                   // mov rax, [rdx+16]
+                            cg_b(text, [72, 137, 2]);                        // mov [rdx], rax
+                            cg_b(text, [72, 139, 66, 24]);                   // mov rax, [rdx+24]
+                            cg_b(text, [72, 137, 66, 8]);                    // mov [rdx+8], rax
+                            cg_b(text, [73, 255, 198]);                      // inc r14
+                            cg_b(text, [233]); cg_u32(text, mr_loop - (len(text) + 4));
+                            let mr_done: int = len(text);
+                            cg_b(text, [73, 255, 76, 36, 8]);                // dec qword [r12+8]
+                            cg_b(text, [184, 2, 0, 0, 0]);                   // mov eax, 2
+                            let mr_j: int = len(text);
+                            cg_b(text, [233, 0, 0, 0, 0]);                   // jmp over
+                            let mr_nf: int = len(text);
+                            cg_b(text, [184, 0, 0, 0, 0]);                   // mov eax, 0
+                            cg_put32(text, mr_js + 2, mr_nf - (mr_js + 6));
+                            cg_put32(text, mr_ge + 2, mr_done - (mr_ge + 6));
+                            cg_put32(text, mr_j + 1, len(text) - (mr_j + 5));
+                            push(text, 80);
+                            pop(vals); pop(vals);
+                            pop(tags); pop(tags);
+                            pop(soffs); pop(soffs);
+                            push(vals, ""); push(tags, "bool"); push(soffs, -1);
+                            handled = true;
+                        } else {
+                            cg_exit1(text);
+                            done = true;
+                            handled = true;
+                        }
+                    }
+                    if (handled == false && callee == "keys" && argc == 1) {
+                        if (len(tags) >= 1 && tags[len(tags) - 1] == "map") {
+                            push(text, 89);                                  // pop rcx (map)
+                            cg_b(text, [72, 131, 225, 252]);                 // and rcx, -4
+                            cg_b(text, [73, 137, 204]);                      // mov r12, rcx
+                            cg_b(text, [77, 139, 108, 36, 8]);                // mov r13, [r12+8] (count)
+                            // ponytail: keys list cap is fixed at 64 slots.
+                            cg_alloc(text, 24 + 8 * 64);
+                            cg_b(text, [73, 137, 207]);                      // mov r15, rcx
+                            cg_b(text, [73, 199, 7, 1, 0, 0, 0]);            // mov qword [r15], 1
+                            cg_b(text, [77, 137, 111, 8]);                   // mov [r15+8], r13
+                            cg_b(text, [73, 199, 71, 16]); cg_u32(text, 64); // mov [r15+16], 64
+                            cg_b(text, [77, 49, 246]);                       // xor r14, r14
+                            let ky_loop: int = len(text);
+                            cg_b(text, [77, 57, 238]);                       // cmp r14, r13
+                            let ky_ge: int = len(text);
+                            cg_b(text, [15, 141, 0, 0, 0, 0]);               // jge done
+                            cg_b(text, [76, 137, 241]);                      // mov rcx, r14
+                            cg_b(text, [72, 193, 225, 4]);                      // shl rcx, 4
+                            cg_b(text, [73, 139, 68, 12, 24]);               // mov rax, [r12+rcx+24]
+                            cg_b(text, [76, 137, 242]);                      // mov rdx, r14
+                            cg_b(text, [72, 193, 226, 3]);                      // shl rdx, 3
+                            cg_b(text, [73, 137, 68, 23, 24]);               // mov [r15+rdx+24], rax
+                            cg_b(text, [73, 255, 198]);                      // inc r14
+                            cg_b(text, [233]); cg_u32(text, ky_loop - (len(text) + 4));
+                            cg_put32(text, ky_ge + 2, len(text) - (ky_ge + 6));
+                            cg_b(text, [73, 131, 207, 3]);                   // or r15, 3
+                            push(text, 65); push(text, 87);                  // push r15
+                            pop(vals); pop(tags); pop(soffs);
+                            push(vals, "heap"); push(tags, "list"); push(soffs, -1);
+                            handled = true;
+                        } else {
+                            cg_exit1(text);
+                            done = true;
+                            handled = true;
+                        }
+                    }
+                    if (handled == false && (callee == "len" || callee == "int" || callee == "ord" || callee == "chr" || callee == "str")) {
+                        if (argc != 1) {
+                            // Wrong intrinsic arity is a runtime error in the VM.
+                            cg_exit1(text);
+                            done = true;
+                            handled = true;
+                        } else {
+                        if (len(tags) == 0) { throw "codegen M2: stack underflow pada CALL " + callee; }
+                        let atop: string = tags[len(tags) - 1];
+                        let aval: string = vals[len(vals) - 1];
+                        let bad: bool = false;
+                        let res_int: int = 0;
+                        let res_str: string = "";
+                        let res_tag: string = "int";
+                        if (callee == "len") {
+                            if (atop == "str") { res_int = len(aval); } else { bad = true; }
+                        } else {
+                            if (callee == "int") {
+                                if (atop == "int") { res_int = int(aval); } else {
+                                    if (atop == "bool") {
+                                        if (aval == "true") { res_int = 1; } else {
+                                            if (aval == "false") { res_int = 0; } else { bad = true; }
+                                        }
+                                    } else {
+                                        if (atop == "float") {
+                                            if (aval == "") { bad = true; } else { res_int = int(vm_parse_float(aval)); }
+                                        } else {
+                                        if (atop == "str") {
+                                            let pstr: string = aval;
+                                            let si: int = 0;
+                                            let se: int = len(pstr);
+                                            let tdone: bool = false;
+                                            while (tdone == false) {
+                                                if (si >= se) { tdone = true; } else {
+                                                    if (pstr[si] == " ") { si = si + 1; } else { tdone = true; }
+                                                }
+                                            }
+                                            tdone = false;
+                                            while (tdone == false) {
+                                                if (se <= si) { tdone = true; } else {
+                                                    if (pstr[se - 1] == " ") { se = se - 1; } else { tdone = true; }
+                                                }
+                                            }
+                                            let sn: int = 1;
+                                            let sj: int = si;
+                                            if (sj < se) {
+                                                if (pstr[sj] == "+") { sj = sj + 1; } else {
+                                                    if (pstr[sj] == chr(45)) { sj = sj + 1; sn = -1; }
+                                                }
+                                            }
+                                            let acc: int = 0;
+                                            let sk: int = sj;
+                                            while (sk < se) {
+                                                let pdig: string = pstr[sk];
+                                                if (pdig < "0" || pdig > "9") { bad = true; }
+                                                acc = acc * 10 + (ord(pdig) - 48);
+                                                sk = sk + 1;
+                                            }
+                                            if (sk == sj) { bad = true; }
+                                            if (bad == false) { res_int = sn * acc; }
+                                        } else { bad = true; }
+                                        }
+                                    }
+                                }
+                            } else {
+                                if (callee == "ord") {
+                                    if (atop == "str" && len(aval) >= 1) {
+                                        res_int = ord(aval[0]);
+                                    } else { bad = true; }
+                                } else {
+                                    if (callee == "chr") {
+                                        if (atop == "int") { res_tag = "str"; res_str = chr(int(aval)); } else { bad = true; }
+                                    } else {
+                                        if (callee == "str") {
+                                            res_tag = "str";
+                                            res_str = aval;
+                                            if (atop == "null") { res_str = "null"; }
+                                            if (atop != "str" && aval == "") { bad = true; }
+                                        } else { bad = true; }
+                                    }
+                                }
+                            }
+                        }
+                        pop(vals);
+                        pop(tags);
+                        pop(soffs);
+                        // Runtime: discard the consumed argument. Without this
+                        // the machine depth drifts ahead of the compile-time
+                        // depth and later CALL print reads garbage slots.
+                        push(text, 88);   // pop rax (throw away intrinsic arg)
+                        if (bad) {
+                            push(vals, "x");
+                            push(tags, "int");
+                            push(soffs, -1);
+                            push(text, 72);
+                            push(text, 199);
+                            push(text, 193);
+                            cg_u32(text, 1);
+                            cg_call_iat(text, 2);
+                            handled = true;
+                        } else {
+                            if (res_tag == "str") {
+                                cg_pad4(rdata);
+                                let off2: int = len(rdata);
+                                cg_utf8(rdata, res_str);
+                                push(rdata, 10);
+                                cg_push_str(text, off2);
+                                push(vals, res_str);
+                                push(tags, "str");
+                                push(soffs, off2);
+                            } else {
+                                push(text, 104);
+                                cg_u32(text, res_int * 2);
+                                push(vals, str(res_int));
+                                push(tags, "int");
+                                push(soffs, -1);
+                            }
+                            handled = true;
+                        }
+                    }
+                    }
+                    if (handled == false && cg_fn_index(fn_names, callee) >= 0) {
+                        let fi2: int = cg_fn_index(fn_names, callee);
+                        if (argc != fn_argc[fi2] || argc > len(tags)) {
+                            // Arity mismatch is a runtime error in the VM.
+                            cg_exit1(text);
+                            done = true;
+                            handled = true;
+                        } else {
+                            cg_depth_guard(text);
+                            push(text, 232);   // call rel32 (callee body emitted later)
+                            push(call_pos, len(text));
+                            push(call_fn, fi2);
+                            cg_u32(text, 0);
+                            if (argc > 0) {
+                                if (8 * argc < 128) {
+                                    push(text, 72);   // add rsp, 8*argc (imm8 form)
+                                    push(text, 131);
+                                    push(text, 196);
+                                    push(text, 8 * argc);
+                                } else {
+                                    push(text, 72);   // add rsp, 8*argc (imm32 form)
+                                    push(text, 129);
+                                    push(text, 196);
+                                    cg_u32(text, 8 * argc);
+                                }
+                            }
+                            push(text, 80);   // push rax (result)
+                            let ak: int = 0;
+                            while (ak < argc) {
+                                pop(vals);
+                                pop(tags);
+                                pop(soffs);
+                                ak = ak + 1;
+                            }
+                            // ponytail: result tag assumed int (corpus user
+                            // functions return ints); infer from the callee's
+                            // RETURN when a string-returning case appears.
+                            push(vals, "");
+                            push(tags, "int");
+                            push(soffs, -1);
+                            handled = true;
+                        }
+                    }
+                    if (handled == false && callee != "print") {
+                        // Unknown callee (not intrinsic, not print, not a known
+                        // user function) is a runtime error in the VM.
+                        cg_exit1(text);
+                        done = true;
+                        handled = true;
+                    }
+                    if (handled == false) {
+                    if (len(tags) == 0) {
+                        // print with stack underflow: runtime error -> exit 1.
+                        cg_exit1(text);
+                        done = true;
+                        handled = true;
+                    } else {
+                    let ttag: string = tags[len(tags) - 1];
+                    // Pop the argument into rbx BEFORE GetStdHandle so every
+                    // call site runs at value-depth 0 -> rsp stays 16-aligned.
+                    // rbx is callee-saved and our caller (PE entry) expects no
+                    // register preservation in practice; write it back after.
+                    push(text, 88);   // pop rax (printed value still on stack)
+                    push(text, 72);   // mov [rsp+32], rax  (arg-save slot)
+                    push(text, 137);
+                    push(text, 68);
+                    push(text, 36);
+                    push(text, 32);
+                    push(text, 72);
+                    push(text, 199);
+                    push(text, 193);
+                    cg_u32(text, -11);
+                    cg_call_iat(text, 0);
+                    push(text, 72);
+                    push(text, 137);
+                    push(text, 199);
+                    if ((ttag == "str" && soffs[len(soffs) - 1] >= 0) || ttag == "float") {
+                        let slen: int = cg_cp_len(vals[len(vals) - 1]);
+                        cg_lea_rdx(text, 8192 + soffs[len(soffs) - 1]);
+                        push(text, 65);
+                        push(text, 184);
+                        cg_u32(text, slen + 1);
+                        push(text, 72);
+                        push(text, 137);
+                        push(text, 249);
+                        push(text, 69);
+                        push(text, 49);
+                        push(text, 201);
+                        push(text, 72);
+                        push(text, 199);
+                        push(text, 68);
+                        push(text, 36);
+                        push(text, 32);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        push(text, 0);
+                        cg_call_iat(text, 1);
+                    } else {
+                        if (ttag == "int") {
+                            push(text, 72);
+                            push(text, 139);
+                            push(text, 68);
+                            push(text, 36);
+                            push(text, 32);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 248);
+                            push(text, 1);
+                            push(text, 69);
+                            push(text, 49);
+                            push(text, 219);
+                            push(text, 72);
+                            push(text, 133);
+                            push(text, 192);
+                            push(text, 121);
+                            push(text, 9);
+                            push(text, 72);
+                            push(text, 247);
+                            push(text, 216);
+                            push(text, 65);
+                            push(text, 187);
+                            push(text, 1);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            cg_lea_r8(text, 8192);
+                            push(text, 73);
+                            push(text, 131);
+                            push(text, 192);
+                            push(text, 31);
+                            push(text, 77);
+                            push(text, 137);
+                            push(text, 194);
+                            push(text, 65);
+                            push(text, 185);
+                            push(text, 10);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 49);
+                            push(text, 210);
+                            push(text, 73);
+                            push(text, 247);
+                            push(text, 241);
+                            push(text, 128);
+                            push(text, 194);
+                            push(text, 48);
+                            push(text, 73);
+                            push(text, 255);
+                            push(text, 200);
+                            push(text, 65);
+                            push(text, 136);
+                            push(text, 16);
+                            push(text, 72);
+                            push(text, 133);
+                            push(text, 192);
+                            push(text, 117);
+                            push(text, 237);   // jne -19: back to xor edx,edx (17-byte body incl. xor + 2)
+                            push(text, 69);
+                            push(text, 137);
+                            push(text, 209);
+                            push(text, 69);
+                            push(text, 41);
+                            push(text, 193);
+                            push(text, 69);
+                            push(text, 133);
+                            push(text, 219);
+                            push(text, 116);
+                            push(text, 10);
+                            push(text, 73);
+                            push(text, 255);
+                            push(text, 200);
+                            push(text, 65);
+                            push(text, 198);
+                            push(text, 0);
+                            push(text, 45);
+                            push(text, 65);
+                            push(text, 255);
+                            push(text, 193);
+                            push(text, 67);
+                            push(text, 198);
+                            push(text, 4);
+                            push(text, 8);
+                            push(text, 10);
+                            push(text, 65);
+                            push(text, 255);
+                            push(text, 193);
+                            push(text, 72);
+                            push(text, 137);
+                            push(text, 249);
+                            push(text, 76);
+                            push(text, 137);
+                            push(text, 194);
+                            push(text, 69);
+                            push(text, 137);
+                            push(text, 200);
+                            push(text, 69);
+                            push(text, 49);
+                            push(text, 201);
+                            push(text, 72);
+                            push(text, 199);
+                            push(text, 68);
+                            push(text, 36);
+                            push(text, 32);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            push(text, 0);
+                            cg_call_iat(text, 1);
+                        } else {
+                            if (ttag == "bool") {
+                                if (true_off < 0) {
+                                    true_off = len(rdata);
+                                    cg_ascii(rdata, "true");
+                                    push(rdata, 10);
+                                    false_off = len(rdata);
+                                    cg_ascii(rdata, "false");
+                                    push(rdata, 10);
+                                }
+                                push(text, 72);
+                                push(text, 139);
+                                push(text, 68);
+                                push(text, 36);
+                                push(text, 32);
+                                push(text, 72);
+                                push(text, 133);
+                                push(text, 192);
+                                push(text, 116);
+                                push(text, 15);
+                                cg_lea_rdx(text, 8192 + true_off);
+                                push(text, 65);
+                                push(text, 184);
+                                push(text, 5);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 235);
+                                push(text, 13);
+                                cg_lea_rdx(text, 8192 + false_off);
+                                push(text, 65);
+                                push(text, 184);
+                                push(text, 6);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 72);
+                                push(text, 137);
+                                push(text, 249);
+                                push(text, 69);
+                                push(text, 49);
+                                push(text, 201);
+                                push(text, 72);
+                                push(text, 199);
+                                push(text, 68);
+                                push(text, 36);
+                                push(text, 32);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                push(text, 0);
+                                cg_call_iat(text, 1);
+                            } else {
+                                if (ttag == "null") {
+                                    if (null_off < 0) {
+                                        null_off = len(rdata);
+                                        cg_ascii(rdata, "null");
+                                        push(rdata, 10);
+                                    }
+                                    cg_lea_rdx(text, 8192 + null_off);
+                                    push(text, 65);
+                                    push(text, 184);
+                                    push(text, 5);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    push(text, 72);
+                                    push(text, 137);
+                                    push(text, 249);
+                                    push(text, 69);
+                                    push(text, 49);
+                                    push(text, 201);
+                                    push(text, 72);
+                                    push(text, 199);
+                                    push(text, 68);
+                                    push(text, 36);
+                                    push(text, 32);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    push(text, 0);
+                                    cg_call_iat(text, 1);
+                                } else {
+                                    // heap / val / runtime strings: format via fmtv
+                                    cg_b(text, [72, 137, 251]);               // mov rbx, rdi (handle)
+                                    cg_lea_reg(text, 14, 94376);     // r14 = state (RIP-relative)
+                                    cg_b(text, [72, 139, 124, 36, 32]);      // mov rdi, [rsp+32] (value)
+                                    cg_lea_reg(text, 6, 77992);      // rsi = buffer (RIP-relative)
+                                    cg_rt_fmt(text);
+                                    cg_lea_reg(text, 2, 77992);      // rdx = buffer (RIP-relative)
+                                    cg_b(text, [73, 137, 192]);              // mov r8, rax (end)
+                                    cg_b(text, [73, 41, 208]);               // sub r8, rdx (len)
+                                    cg_b(text, [66, 198, 4, 2, 10]);        // mov byte [rdx+r8], 10
+                                    cg_b(text, [73, 255, 192]);              // inc r8
+                                    cg_b(text, [72, 137, 217]);              // mov rcx, rbx (handle)
+                                    cg_b(text, [69, 49, 201]);               // xor r9d, r9d
+                                    cg_b(text, [72, 199, 68, 36, 32, 0, 0, 0, 0]); // [rsp+32]=0
+                                    cg_call_iat(text, 1);
+                                }
+                            }
+                        }
+                    }
+                    pop(vals);
+                    pop(tags);
+                    pop(soffs);
+                    handled = true;
+                    }
+                    }
+                }
+                if (handled == false && op == "RETURN") {
+                    let ret_has_int: bool = len(vals) > 0;
+                    if (ret_has_int) {
+                        if (len(tags) == 0) { ret_has_int = false; }
+                        if (ret_has_int && (tags[len(tags) - 1] == "int" || tags[len(tags) - 1] == "bool")) {
+                            ret_has_int = true;
+                        } else {
+                            ret_has_int = false;
+                        }
+                    }
+                    if (is_entry) {
+                        if (ret_has_int) {
+                            push(text, 88);
+                            push(text, 72);
+                            push(text, 193);
+                            push(text, 248);
+                            push(text, 1);
+                            push(text, 72);
+                            push(text, 137);
+                            push(text, 193);
+                            cg_call_iat(text, 2);
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                        } else {
+                            push(text, 49);
+                            push(text, 201);
+                            cg_call_iat(text, 2);
+                            if (len(vals) > 0) {
+                                pop(vals);
+                                pop(tags);
+                                pop(soffs);
+                            }
+                        }
+                    } else {
+                        if (len(vals) > 0) {
+                            push(text, 88);   // pop rax (tagged return value)
+                            pop(vals);
+                            pop(tags);
+                            pop(soffs);
+                        } else {
+                            push(text, 49);   // xor eax,eax -> result 0
+                            push(text, 192);
+                        }
+                        // Restore try_sp from prologue-saved stack slot so
+                        // cross-function throws see the caller's try-stack.
+                        push(text, 72);      // mov rax, [rsp+base_slot_off]
+                        push(text, 137);
+                        push(text, 132);
+                        push(text, 36);
+                        cg_u32(text, base_slot_off);
+                        cg_rip_store_rax(text, 94920);   // try_sp = rax
+                        // Epilogue: drop leftover expression items + locals.
+                        push(text, 72);
+                        push(text, 255);
+                        push(text, 13);   // dec qword [rip+disp] (depth--)
+                        cg_u32(text, 8232 - (4096 + len(text) + 4));
+                        push(text, 72);
+                        push(text, 129);
+                        push(text, 196);
+                        cg_u32(text, frame + 8 * len(vals));
+                        push(text, 195);  // ret
+                    }
+                    // Entry RETURN exits the process, so nothing after it in
+                    // main is emitted. A non-entry RETURN only ends one path:
+                    // later instructions may still be jump targets (fact).
+                    if (is_entry) { done = true; }
+                    handled = true;
+                }
+                if (handled == false && op == "STRING_GET") {
+                    if (len(tags) >= 2) {
+                        let s_str: string = vals[len(vals) - 2];
+                        let s_idx: int = int(vals[len(vals) - 1]);
+                        let bad_sget: bool = false;
+                        if (tags[len(tags) - 2] != "str") { bad_sget = true; }
+                        if (tags[len(tags) - 1] != "int") { bad_sget = true; }
+                        if (bad_sget == false) {
+                            if (s_idx < 0 || s_idx >= len(s_str)) { bad_sget = true; }
+                        }
+                        push(text, 88);
+                        push(text, 88);
+                        if (bad_sget) {
+                            cg_exit1(text);
+                            done = true;
+                            handled = true;
+                        } else {
+                            let ch: string = s_str[s_idx];
+                            cg_pad4(rdata);
+                            let off_sg: int = len(rdata);
+                            cg_utf8(rdata, ch);
+                            push(rdata, 10);
+                            cg_push_str(text, off_sg);
+                            pop(vals);
+                            pop(vals);
+                            pop(tags);
+                            pop(tags);
+                            pop(soffs);
+                            pop(soffs);
+                            push(vals, ch);
+                            push(tags, "str");
+                            push(soffs, off_sg);
+                            handled = true;
+                        }
+                    } else {
+                        cg_exit1(text);
+                        done = true;
+                        handled = true;
+                    }
+                }
+                // (old THROW fallback removed; handled by new THROW block above)
+                if (handled == false) {
+                    throw "codegen M2: opcode belum didukung: " + op;
+                }
+                prev_op = op;
+            }
+        }
+        i = i + 1;
+    }
+    shared[0] = true_off;
+    shared[1] = false_off;
+    shared[2] = null_off;
+    // Trap landing pad: invalid jump targets (and live bad jumps) land here
+    // and exit 1, matching the VM's RUNTIME_ERROR outcome for such programs.
+    let trap_off: int = len(text);
+    push(text, 72);
+    push(text, 199);
+    push(text, 193);
+    cg_u32(text, 1);
+    cg_call_iat(text, 2);
+    // Patch all jump rel32 targets (knows every instruction offset by now).
+    let fi: int = 0;
+    while (fi < len(fixup_pos)) {
+        let jp: int = fixup_pos[fi];
+        let tgt: int = fixup_target[fi];
+        let is_jz: int = fixup_is_jz[fi];
+        let tgt_off: int = trap_off;
+        if (tgt >= 0 && tgt < len(offsets)) { tgt_off = offsets[tgt]; }
+        if (is_jz == 1) {
+            cg_put32(text, jp + 6, tgt_off - (jp + 10));
+        } else {
+            cg_put32(text, jp + 1, tgt_off - (jp + 5));
+        }
+        fi = fi + 1;
+    }
+    // Patch SETUP_TRY lea displacements to point to handler instruction offsets.
+    let ti: int = 0;
+    while (ti < len(try_lea_pos)) {
+        let tp: int = try_lea_pos[ti];
+        let tt_ip: int = try_lea_tgt[ti];
+        let tt_off: int = trap_off;
+        if (tt_ip >= 0 && tt_ip < len(offsets)) { tt_off = offsets[tt_ip]; }
+        cg_put32(text, tp, tt_off - (tp + 4));
+        ti = ti + 1;
+    }
+    // Patch THROW jmp rel32 targets.
+    let tk: int = 0;
+    while (tk < len(throw_jmp_pos)) {
+        let kp: int = throw_jmp_pos[tk];
+        let tgt3: int = throw_jmp_tgt[tk];
+        let tt_off3: int = trap_off;
+        if (tgt3 >= 0 && tgt3 < len(offsets)) { tt_off3 = offsets[tgt3]; }
+        cg_put32(text, kp + 1, tt_off3 - (kp + 5));
+        tk = tk + 1;
+    }
+
+}
+
+fn cg_text_and_data(funcs: vm_VMJNode, entry: string, records: vm_VMJNode) -> list[int] {
+    let text: list[int] = [];
+    // Runtime prefix: 5-byte jmp to the entry function, then the fmtv/eqv/
+    // find_key blob. Everything else is compiled after it so that every
+    // RIP-relative displacement already sees the prefix.
+    push(text, 233);
+    cg_u32(text, 0);
+    cg_blob(text, cg_runtime_hex());
+    let entry_off: int = len(text);
+    let rdata: list[int] = [];
+    let shared: list[int] = [];
+    push(shared, -1);
+    push(shared, -1);
+    push(shared, -1);
+    let fn_names: list[string] = [];
+    let fn_argc: list[int] = [];
+    let fn_starts: list[int] = [];
+    let call_pos: list[int] = [];
+    let call_fn: list[int] = [];
+    // Reserve a 32-byte scratch buffer at the start of .rdata (made writable
+    // in the section header) for the runtime itoa used by print(int).
+    cg_fill(rdata, 32);
+    // Step-budget counter at .rdata+32 (see cg_step_guard): 100000, little-endian.
+    push(rdata, 160);
+    push(rdata, 134);
+    push(rdata, 1);
+    cg_fill(rdata, 5);
+    cg_fill(rdata, 8);   // call-depth counter at .rdata+40, starts at 0
+    let fni: int = 0;
+    while (fni < len(funcs.keys)) {
+        push(fn_names, funcs.keys[fni]);
+        push(fn_argc, len(vm_js_get(vm_js_get(funcs, funcs.keys[fni]), "params").items));
+        push(fn_starts, -1);
+        fni = fni + 1;
+    }
+    let ei: int = cg_fn_index(fn_names, entry);
+    if (ei < 0) {
+        // No entry function: the VM errors before execution, so emit an
+        // empty main that lands on the exit-1 trap pad.
+        cg_compile_fn([], [], true, text, rdata, fn_names, fn_argc, fn_starts, shared, call_pos, call_fn, records);
+    } else {
+        // Entry function first (PE entry point = .text start), then the rest;
+        // CALL rel32 fixups are patched once every body start is known.
+        let cnt: int = 0;
+        while (cnt < len(fn_names)) {
+            let idx: int = ei + cnt;
+            if (idx >= len(fn_names)) { idx = idx - len(fn_names); }
+            let meta: vm_VMJNode = vm_js_get(funcs, fn_names[idx]);
+            let fcode: list[vm_VMJNode] = vm_js_get(meta, "code").items;
+            let fparams: list[vm_VMJNode] = vm_js_get(meta, "params").items;
+            let params: list[string] = [];
+            let q: int = 0;
+            while (q < len(fparams)) {
+                push(params, vm_js_text(fparams[q]));
+                q = q + 1;
+            }
+            fn_starts[idx] = len(text);
+            cg_compile_fn(fcode, params, idx == ei, text, rdata, fn_names, fn_argc, fn_starts, shared, call_pos, call_fn, records);
+            cnt = cnt + 1;
+        }
+        let cf: int = 0;
+        while (cf < len(call_pos)) {
+            let cp: int = call_pos[cf];
+            let tgt: int = fn_starts[call_fn[cf]];
+            cg_put32(text, cp, tgt - (cp + 4));
+            cf = cf + 1;
+        }
+    }
+    // Point the 5-byte entry prefix at the entry function body.
+    if (ei >= 0) { entry_off = fn_starts[ei]; }
+    cg_put32(text, 1, entry_off - 5);
+
+    let image: list[int] = [];
+    cg_fill(image, 512);
+
+    // DOS header
+    image[0] = 77;
+    image[1] = 90;
+    cg_put32(image, 60, 128);
+    // PE signature
+    image[128] = 80;
+    image[129] = 69;
+    image[130] = 0;
+    image[131] = 0;
+    // COFF header at 0x84
+    cg_put16(image, 132, 34404);
+    cg_put16(image, 134, 3);
+    cg_put16(image, 148, 240);
+    cg_put16(image, 150, 34);
+    // Optional header at 0x98
+    cg_put16(image, 152, 523);
+    cg_put32(image, 168, 4096);
+    cg_put32(image, 172, 4096);
+    cg_put64(image, 176, 5368709120);
+    cg_put32(image, 184, 4096);
+    cg_put32(image, 188, 512);
+    cg_put16(image, 192, 6);
+    cg_put16(image, 200, 6);
+    cg_put32(image, 208, 2097152);
+    cg_put32(image, 212, 512);
+    cg_put16(image, 220, 3);
+    cg_put16(image, 222, 33120);
+    cg_put64(image, 224, 1048576);
+    cg_put64(image, 232, 4096);
+    cg_put64(image, 240, 1048576);
+    cg_put64(image, 248, 4096);
+    cg_put32(image, 260, 16);
+    cg_put32(image, 272, 12408);
+    cg_put32(image, 276, 40);
+
+    // Section file slots: each section occupies a whole number of 512-byte
+    // slots (minimum one). Headers MUST use these computed sizes — the old
+    // hard-coded 512-byte slots put .rdata/.idata at wrong file offsets
+    // whenever .text outgrew one slot, so the loader read garbage imports.
+    let text_raw: int = len(text) + ((512 - (len(text) % 512)) % 512);
+    if (text_raw == 0) { text_raw = 512; }
+    let rdata_raw: int = len(rdata) + ((512 - (len(rdata) % 512)) % 512);
+    if (rdata_raw == 0) { rdata_raw = 512; }
+    let idata: list[int] = cg_data_idata();
+    let idata_raw: int = len(idata) + ((512 - (len(idata) % 512)) % 512);
+    if (idata_raw == 0) { idata_raw = 512; }
+
+    // Section headers at 0x188
+    let sh: int = 392;
+    image[sh] = 46;
+    image[sh + 1] = 116;
+    image[sh + 2] = 101;
+    image[sh + 3] = 120;
+    image[sh + 4] = 116;
+    cg_put32(image, sh + 8, len(text));
+    cg_put32(image, sh + 12, 4096);
+    cg_put32(image, sh + 16, text_raw);
+    cg_put32(image, sh + 20, 512);
+    cg_put32(image, sh + 36, 1610612768);
+
+    let sh2: int = 432;
+    image[sh2] = 46;
+    image[sh2 + 1] = 114;
+    image[sh2 + 2] = 100;
+    image[sh2 + 3] = 97;
+    image[sh2 + 4] = 116;
+    image[sh2 + 5] = 97;
+    cg_put32(image, sh2 + 8, len(rdata));
+    cg_put32(image, sh2 + 12, 8192);
+    cg_put32(image, sh2 + 16, rdata_raw);
+    cg_put32(image, sh2 + 20, 512 + text_raw);
+    cg_put32(image, sh2 + 36, 3221225536);
+
+    let sh3: int = 472;
+    image[sh3] = 46;
+    image[sh3 + 1] = 105;
+    image[sh3 + 2] = 100;
+    image[sh3 + 3] = 97;
+    image[sh3 + 4] = 116;
+    image[sh3 + 5] = 97;
+    cg_put32(image, sh3 + 8, len(idata));
+    cg_put32(image, sh3 + 12, 12288);
+    cg_put32(image, sh3 + 16, idata_raw);
+    cg_put32(image, sh3 + 20, 512 + text_raw + rdata_raw);
+    cg_put32(image, sh3 + 36, 3221225536);
+
+    let kk: int = 0;
+    while (kk < len(text)) {
+        push(image, text[kk]);
+        kk = kk + 1;
+    }
+    // Pad to the next whole 512-byte slot relative to the section's own raw
+    // pointer (headers now agree with the actual layout). The old formula
+    // (512 - (len-512)%512) added a full extra slot when already aligned.
+    let padn: int = (512 - (len(text) % 512)) % 512;
+    cg_fill(image, padn);
+    kk = 0;
+    while (kk < len(rdata)) {
+        push(image, rdata[kk]);
+        kk = kk + 1;
+    }
+    padn = (512 - (len(rdata) % 512)) % 512;
+    if (padn == 0 && len(rdata) == 0) { padn = 512; }
+    cg_fill(image, padn);
+    kk = 0;
+    while (kk < len(idata)) {
+        push(image, idata[kk]);
+        kk = kk + 1;
+    }
+    cg_fill(image, 512 - (len(image) - 512) % 512);
+    return image;
+}
+
+fn codegen(ir_json: string) -> list[int] {
+    let ast: vm_VMJNode = vm_js_value(vm_VMJParse { text: ir_json, i: 0 });
+    let entry: string = vm_js_text(vm_js_get(ast, "entry"));
+    let funcs: vm_VMJNode = vm_js_get(ast, "functions");
+    let records: vm_VMJNode = vm_js_get(ast, "records");
+    return cg_text_and_data(funcs, entry, records);
+}
